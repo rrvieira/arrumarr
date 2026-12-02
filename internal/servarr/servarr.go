@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/rrvieira/arrumarr/internal/httpjson"
 )
@@ -19,6 +20,11 @@ type Config struct {
 	APIKey string
 }
 
+// retryWaits are how long a request that failed for a passing reason waits
+// before each new attempt. Sonarr, on SQLite, answers "database is locked"
+// when busy, as while deleting big files.
+var retryWaits = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second}
+
 // client holds the API plumbing shared by Radarr and Sonarr, whose v3 APIs
 // are largely the same.
 type client struct {
@@ -26,6 +32,7 @@ type client struct {
 	baseURL string
 	apiKey  string
 	http    *http.Client
+	waits   []time.Duration
 }
 
 func newClient(name string, cfg Config, hc *http.Client) client {
@@ -34,6 +41,7 @@ func newClient(name string, cfg Config, hc *http.Client) client {
 		baseURL: strings.TrimRight(cfg.URL, "/"),
 		apiKey:  cfg.APIKey,
 		http:    hc,
+		waits:   retryWaits,
 	}
 }
 
@@ -41,16 +49,38 @@ func (c *client) get(ctx context.Context, path string, query url.Values, out any
 	return c.do(ctx, http.MethodGet, path, query, nil, out)
 }
 
+// do sends a request, again after a while when it fails for a passing
+// reason. A DELETE whose retry finds nothing succeeded: an attempt before
+// deleted it.
 func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	for attempt := 0; ; attempt++ {
+		err := c.once(ctx, method, path, query, body, out)
+		if attempt > 0 && method == http.MethodDelete && httpjson.IsStatus(err, http.StatusNotFound) {
+			return nil
+		}
+		if err == nil || !httpjson.Transient(err) || attempt == len(c.waits) {
+			if err != nil {
+				return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
+			}
+			return nil
+		}
+		t := time.NewTimer(c.waits[attempt])
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
+		case <-t.C:
+		}
+	}
+}
+
+func (c *client) once(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	req, err := httpjson.NewRequest(ctx, method, c.baseURL+"/api/v3/"+path, query, body)
 	if err != nil {
-		return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
+		return err
 	}
 	req.Header.Set("X-Api-Key", c.apiKey)
-	if err := httpjson.Do(c.http, req, out); err != nil {
-		return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
-	}
-	return nil
+	return httpjson.Do(c.http, req, out)
 }
 
 // version returns the version of the instance, which tells that it can be

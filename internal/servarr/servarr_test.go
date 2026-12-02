@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // fakeArr records the requests it gets, and answers each with status.
@@ -59,7 +60,53 @@ func TestChanges(t *testing.T) {
 	}
 
 	cfg, _ = fakeArr(t, http.StatusInternalServerError)
-	if err := NewSonarr(cfg, http.DefaultClient).DeleteSeries(ctx, 99); err == nil {
+	failing := NewSonarr(cfg, http.DefaultClient)
+	failing.c.waits = nil
+	if err := failing.DeleteSeries(ctx, 99); err == nil {
 		t.Error("a 500 was taken for success")
+	}
+}
+
+func TestRetries(t *testing.T) {
+	ctx := context.Background()
+	locked := `{"message": "database is locked\ndatabase is locked", "description": "code = Busy (5), message = System.Data.SQLite.SQLiteException (0x87AF00AA): database is locked\n   at System.Data.SQLite.SQLite3.Prepare(...)"}`
+	var replies []int
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		status := http.StatusOK
+		if len(replies) > 0 {
+			status, replies = replies[0], replies[1:]
+		}
+		w.WriteHeader(status)
+		if status == http.StatusInternalServerError {
+			w.Write([]byte(locked))
+		}
+	}))
+	defer srv.Close()
+	sonarr := NewSonarr(Config{URL: srv.URL, APIKey: "key"}, srv.Client())
+	sonarr.c.waits = []time.Duration{0, 0, 0}
+
+	replies = []int{500, 500}
+	if err := sonarr.DeleteEpisodeFile(ctx, 3058); err != nil || requests != 3 {
+		t.Errorf("delete while Sonarr is busy = %v after %d requests, want done on the third", err, requests)
+	}
+
+	// The first attempt deleted it, but answered with an error.
+	requests, replies = 0, []int{500, 404}
+	if err := sonarr.DeleteEpisodeFile(ctx, 3058); err != nil {
+		t.Errorf("delete found gone on a retry = %v, want done", err)
+	}
+
+	requests, replies = 0, []int{500, 500, 500, 500}
+	err := sonarr.DeleteEpisodeFile(ctx, 3058)
+	if want := "sonarr: DELETE episodefile/3058: unexpected status 500: database is locked"; err == nil || err.Error() != want || requests != 4 {
+		t.Errorf("delete while Sonarr stays busy = %v after %d requests, want %q after 4", err, requests, want)
+	}
+
+	// Not found, at once: not retried.
+	requests, replies = 0, []int{404}
+	if err := sonarr.DeleteEpisodeFile(ctx, 1); err == nil || requests != 1 {
+		t.Errorf("delete of nothing = %v after %d requests, want an error at once", err, requests)
 	}
 }

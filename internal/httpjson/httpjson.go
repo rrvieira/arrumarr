@@ -8,14 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
 
-// maxErrorBody bounds how much of an unexpected response is kept in a
-// StatusError.
-const maxErrorBody = 512
+// maxErrorBody bounds how much of an unexpected response is read, enough
+// for the JSON errors of Radarr and Sonarr, stack trace included, and
+// maxErrorText how much of it an error tells.
+const (
+	maxErrorBody = 64 << 10
+	maxErrorText = 300
+)
 
 // StatusError reports a response whose status code was not a success.
 type StatusError struct {
@@ -24,10 +29,37 @@ type StatusError struct {
 }
 
 func (e *StatusError) Error() string {
-	if e.Body == "" {
-		return fmt.Sprintf("unexpected status %d", e.StatusCode)
+	if msg := e.message(); msg != "" {
+		return fmt.Sprintf("unexpected status %d: %s", e.StatusCode, msg)
 	}
-	return fmt.Sprintf("unexpected status %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("unexpected status %d", e.StatusCode)
+}
+
+// message returns what the body says went wrong: the first line of its
+// "message", for the JSON errors of Radarr and Sonarr, which also hold a
+// stack trace, or else the body itself.
+func (e *StatusError) message() string {
+	var body struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal([]byte(e.Body), &body) == nil && strings.TrimSpace(body.Message) != "" {
+		line, _, _ := strings.Cut(strings.TrimSpace(body.Message), "\n")
+		return strings.TrimSpace(line)
+	}
+	if r := []rune(e.Body); len(r) > maxErrorText {
+		return string(r[:maxErrorText-1]) + "…"
+	}
+	return e.Body
+}
+
+// Transient reports whether err may well not happen again: a server error,
+// too many requests, or a failure of the network.
+func Transient(err error) bool {
+	if se, ok := errors.AsType[*StatusError](err); ok {
+		return se.StatusCode >= 500 || se.StatusCode == http.StatusTooManyRequests
+	}
+	_, ok := errors.AsType[net.Error](err)
+	return ok
 }
 
 // IsStatus reports whether err is a StatusError with the given status code.
