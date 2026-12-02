@@ -58,8 +58,11 @@ type Telegram struct {
 	PageURL string `json:"pageUrl"`
 }
 
-// Rules are the periods of the rules, in days.
+// Rules are the periods of the rules.
 type Rules struct {
+	// WatchIntervalMinutes is how often Plex's history is read, to unmonitor
+	// what was watched.
+	WatchIntervalMinutes int `json:"watchIntervalMinutes"`
 	// IdleDays is how long an item must go without plays to be suggested.
 	IdleDays int `json:"idleDays"`
 	// PostponeDays is how long a postponed item stays off the list.
@@ -72,18 +75,19 @@ type Rules struct {
 	WarnAfterDays int `json:"warnAfterDays"`
 }
 
-// The bounds of the periods, in days.
+// The bounds of the periods, in their unit.
 var bounds = map[string][2]int{
-	"idleDays":           {1, 3650},
-	"postponeDays":       {1, 3650},
-	"notifyIntervalDays": {1, 365},
-	"warnAfterDays":      {1, 30},
+	"watchIntervalMinutes": {1, 1440},
+	"idleDays":             {1, 3650},
+	"postponeDays":         {1, 3650},
+	"notifyIntervalDays":   {1, 365},
+	"warnAfterDays":        {1, 30},
 }
 
 // Defaults returns the settings Arrumarr starts with. The connections have
 // no default.
 func Defaults() Settings {
-	return Settings{Rules: Rules{IdleDays: 90, PostponeDays: 90, NotifyIntervalDays: 30, WarnAfterDays: 1}}
+	return Settings{Rules: Rules{WatchIntervalMinutes: 60, IdleDays: 90, PostponeDays: 90, NotifyIntervalDays: 30, WarnAfterDays: 1}}
 }
 
 // Config is what valid settings configure.
@@ -92,8 +96,10 @@ type Config struct {
 	Radarr servarr.Config
 	Sonarr servarr.Config
 	// Telegram is nil when the notifications go nowhere.
-	Telegram       *TelegramConfig
-	Rules          library.Rules
+	Telegram *TelegramConfig
+	Rules    library.Rules
+	// WatchInterval is how often Plex's history is read.
+	WatchInterval  time.Duration
 	NotifyInterval time.Duration
 	WarnAfter      time.Duration
 }
@@ -117,11 +123,12 @@ func (s Settings) Config() (Config, error) {
 		Radarr: c.service("radarr", s.Radarr),
 		Sonarr: c.service("sonarr", s.Sonarr),
 		Rules: library.Rules{
-			Idle:     c.days("rules.idleDays", s.Rules.IdleDays),
-			Postpone: c.days("rules.postponeDays", s.Rules.PostponeDays),
+			Idle:     c.period("rules.idleDays", s.Rules.IdleDays, day),
+			Postpone: c.period("rules.postponeDays", s.Rules.PostponeDays, day),
 		},
-		NotifyInterval: c.days("rules.notifyIntervalDays", s.Rules.NotifyIntervalDays),
-		WarnAfter:      c.days("rules.warnAfterDays", s.Rules.WarnAfterDays),
+		WatchInterval:  c.period("rules.watchIntervalMinutes", s.Rules.WatchIntervalMinutes, time.Minute),
+		NotifyInterval: c.period("rules.notifyIntervalDays", s.Rules.NotifyIntervalDays, day),
+		WarnAfter:      c.period("rules.warnAfterDays", s.Rules.WarnAfterDays, day),
 	}
 	cfg.Telegram = c.telegram(s.Telegram)
 	if len(c.problems) > 0 {
@@ -357,12 +364,17 @@ func (c *checker) telegram(t Telegram) *TelegramConfig {
 	}
 }
 
-func (c *checker) days(field string, n int) time.Duration {
+// period checks n, in unit, against its bounds.
+func (c *checker) period(field string, n int, unit time.Duration) time.Duration {
 	b := bounds[strings.TrimPrefix(field, "rules.")]
 	if n < b[0] || n > b[1] {
-		c.problems.add(field, fmt.Sprintf("Enter from %d to %d days", b[0], b[1]))
+		name := "days"
+		if unit == time.Minute {
+			name = "minutes"
+		}
+		c.problems.add(field, fmt.Sprintf("Enter from %d to %d %s", b[0], b[1], name))
 	}
-	return time.Duration(n) * day
+	return time.Duration(n) * unit
 }
 
 func (c *checker) chatID(field, v string) int64 {

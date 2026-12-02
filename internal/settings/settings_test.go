@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 )
 
 func complete() Settings {
@@ -36,7 +37,7 @@ func TestConfig(t *testing.T) {
 	if cfg.Telegram != nil {
 		t.Errorf("telegram = %+v, want none", cfg.Telegram)
 	}
-	if cfg.Rules.Idle != 90*day || cfg.Rules.Postpone != 90*day || cfg.NotifyInterval != 30*day || cfg.WarnAfter != day {
+	if cfg.WatchInterval != time.Hour || cfg.Rules.Idle != 90*day || cfg.Rules.Postpone != 90*day || cfg.NotifyInterval != 30*day || cfg.WarnAfter != day {
 		t.Errorf("periods = %+v", cfg)
 	}
 
@@ -44,7 +45,8 @@ func TestConfig(t *testing.T) {
 	s.Telegram = Telegram{Token: "t", ChatID: "-100123", TopicID: "7", PageURL: "http://nas:7880/"}
 	s.Rules.IdleDays = 0
 	s.Rules.WarnAfterDays = 31
-	if got := problemFields(func() error { _, err := s.Config(); return err }()); !slices.Equal(got, []string{"rules.idleDays", "rules.warnAfterDays"}) {
+	s.Rules.WatchIntervalMinutes = 1441
+	if got := problemFields(func() error { _, err := s.Config(); return err }()); !slices.Equal(got, []string{"rules.idleDays", "rules.warnAfterDays", "rules.watchIntervalMinutes"}) {
 		t.Errorf("problems = %v", got)
 	}
 	s.Rules = Defaults().Rules

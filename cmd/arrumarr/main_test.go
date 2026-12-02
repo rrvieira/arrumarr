@@ -21,18 +21,12 @@ var ui = fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Arrumar
 
 const pageURL = "http://arrumarr.test:7880"
 
-func TestMain(m *testing.M) {
-	// Plays are unmonitored right away, rather than minutes later.
-	watchInterval = 50 * time.Millisecond
-	m.Run()
-}
-
 var settingsBody = map[string]any{
 	"plex":     map[string]any{"url": "http://plex.test", "token": plexToken},
 	"radarr":   map[string]any{"url": "http://radarr.test", "apiKey": radarrKey},
 	"sonarr":   map[string]any{"url": "http://sonarr.test", "apiKey": sonarrKey},
 	"telegram": map[string]any{"token": telegramToken, "chatId": fmt.Sprint(telegramChat), "topicId": "", "pageUrl": pageURL},
-	"rules":    map[string]any{"idleDays": 90, "postponeDays": 90, "notifyIntervalDays": 30, "warnAfterDays": 1},
+	"rules":    map[string]any{"watchIntervalMinutes": 60, "idleDays": 90, "postponeDays": 90, "notifyIntervalDays": 30, "warnAfterDays": 1},
 }
 
 // TestEndToEnd runs arrumarr against fake services from its first start: it
@@ -102,6 +96,8 @@ TV: 1 season, 10 GB
 		fake.play("103", partnerID) // Inception
 		fake.play("204", friendID)  // a friend's: nothing
 		fake.play("204", 1)         // Ted Lasso S02E02
+		// Read now, rather than within the hour.
+		app.request(t, http.MethodPost, "/api/refresh", nil, http.StatusOK)
 		waitForChanges(t, fake, []string{"radarr: unmonitor Inception", "sonarr: unmonitor S02E02"})
 		history := app.get(t, "/api/history")
 		var got []string

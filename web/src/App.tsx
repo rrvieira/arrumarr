@@ -237,6 +237,7 @@ function StatusBar({ status, refreshing, onRefresh }: StatusBarProps) {
   if (scan.scannedAt) parts.push(`Scanned ${formatWhen(scan.scannedAt)}`)
   else if (!scan.error) parts.push('Scanning the library…')
   if (watcher.handledUntil) parts.push(`plays handled up to ${formatWhen(watcher.handledUntil)}`)
+  if (watcher.next && !watcher.failingSince) parts.push(`next read ${formatWhen(watcher.next)}`)
   if (status.members.length > 0) parts.push(`household: ${status.members.join(', ')}`)
   return (
     <>

@@ -169,6 +169,7 @@ func (f *fixture) config() Config {
 		Sonarr:    f.sonarr,
 		Members:   fakeMembers{owner, member},
 		Notifier:  f.notes,
+		Interval:  time.Hour,
 		WarnAfter: 24 * time.Hour,
 	}
 }

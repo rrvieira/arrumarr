@@ -16,7 +16,7 @@ import {
 import { SecretField, TextField } from './fields'
 import { State } from './State'
 
-/** The settings as edited: the days stay text until saved. */
+/** The settings as edited: the periods stay text until saved. */
 type Draft = Omit<Settings, 'rules'> & { rules: Record<keyof Rules, string> }
 
 const toDraft = (s: Settings): Draft => ({
@@ -24,12 +24,12 @@ const toDraft = (s: Settings): Draft => ({
   rules: Object.fromEntries(Object.entries(s.rules).map(([k, v]) => [k, String(v)])) as Draft['rules'],
 })
 
-/** The settings of d, or the problems of the days that aren't numbers. */
+/** The settings of d, or the problems of the periods that aren't numbers. */
 function fromDraft(d: Draft): Settings | Problems {
   const problems: Problems = {}
   const rules = {} as Rules
   for (const [k, v] of Object.entries(d.rules) as [keyof Rules, string][]) {
-    if (!/^\d+$/.test(v.trim())) problems[`rules.${k}`] = 'Enter a number of days'
+    if (!/^\d+$/.test(v.trim())) problems[`rules.${k}`] = 'Enter a whole number'
     rules[k] = Number(v.trim())
   }
   return Object.keys(problems).length > 0 ? problems : { ...d, rules }
@@ -217,6 +217,17 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
         </section>
       ))}
 
+      <section className="settings-section" aria-labelledby="settings-unmonitoring">
+        <h2 id="settings-unmonitoring">Unmonitoring</h2>
+        <p className="section-hint">
+          What the household watches is unmonitored in Radarr or Sonarr, so it is neither upgraded nor downloaded again: a
+          movie whole, an episode alone. Plex's history is read this often, and on “Scan now”.
+        </p>
+        <div className="columns">
+          <PeriodField label="Read Plex's history every" unit="minutes" hint="From 1 to 1440." {...field('rules', 'watchIntervalMinutes')} />
+        </div>
+      </section>
+
       <section className="settings-section" aria-labelledby="settings-rules">
         <h2 id="settings-rules">Suggestions</h2>
         <p className="section-hint">
@@ -224,8 +235,8 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
           any of it for a while.
         </p>
         <div className="columns">
-          <DaysField label="Suggest after" hint="Days without plays, by anyone in the household." {...field('rules', 'idleDays')} />
-          <DaysField label="Postpone for" hint="Days a postponed suggestion stays off the list." {...field('rules', 'postponeDays')} />
+          <PeriodField label="Suggest after" unit="days" hint="Without plays, by anyone in the household." {...field('rules', 'idleDays')} />
+          <PeriodField label="Postpone for" unit="days" hint="How long a postponed suggestion stays off the list." {...field('rules', 'postponeDays')} />
         </div>
       </section>
 
@@ -259,8 +270,8 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
             {...field('telegram', 'pageUrl')}
           />
           <div className="columns">
-            <DaysField label="Tell of suggestions at most every" hint="Days, and only when some are new." {...field('rules', 'notifyIntervalDays')} />
-            <DaysField label="Warn when unmonitoring fails for" hint="Days. The warning is sent once." {...field('rules', 'warnAfterDays')} />
+            <PeriodField label="Tell of suggestions at most every" unit="days" hint="And only when some are new." {...field('rules', 'notifyIntervalDays')} />
+            <PeriodField label="Warn when unmonitoring fails for" unit="days" hint="The warning is sent once." {...field('rules', 'warnAfterDays')} />
           </div>
           <ConnectionTest
             what={JSON.stringify(draft.telegram)}
@@ -290,16 +301,28 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
   )
 }
 
-interface DaysFieldProps {
+interface PeriodFieldProps {
   label: string
+  unit: 'minutes' | 'days'
   hint: string
   value: string
   problem?: string
   onChange: (value: string) => void
 }
 
-function DaysField({ label, hint, value, problem, onChange }: DaysFieldProps) {
-  return <TextField label={label} inputMode="numeric" className="short" hint={hint} value={value} problem={problem} onChange={onChange} />
+/** A number of minutes or days. */
+function PeriodField({ label, unit, hint, value, problem, onChange }: PeriodFieldProps) {
+  return (
+    <TextField
+      label={`${label} (${unit})`}
+      inputMode="numeric"
+      className="short"
+      hint={hint}
+      value={value}
+      problem={problem}
+      onChange={onChange}
+    />
+  )
 }
 
 interface ConnectionTestProps {

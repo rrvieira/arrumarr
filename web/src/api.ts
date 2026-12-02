@@ -26,8 +26,9 @@ export interface Status {
   watcher: {
     /** When the latest play handled was made. */
     handledUntil?: string
-    /** When Plex's history was last read through. */
+    /** When Plex's history was last read through, and when it is read next. */
     checkedAt?: string
+    next?: string
     /** When unmonitoring started failing, and why it last did. */
     failingSince?: string
     error?: string
@@ -144,8 +145,9 @@ export interface Service {
   apiKey: string
 }
 
-/** In days. */
 export interface Rules {
+  /** How often Plex's history is read, to unmonitor what was watched. */
+  watchIntervalMinutes: number
   idleDays: number
   postponeDays: number
   notifyIntervalDays: number

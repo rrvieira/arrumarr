@@ -47,6 +47,8 @@ type Cleaner interface {
 // Watcher unmonitors what the household watches.
 type Watcher interface {
 	Status() watcher.Status
+	// Wake has it read Plex's history now.
+	Wake()
 }
 
 // History is what Arrumarr did.
@@ -165,6 +167,7 @@ func (s *server) statusJSON() statusJSON {
 		Watcher: watcherJSON{
 			HandledUntil: timePtr(wt.HandledUntil),
 			CheckedAt:    timePtr(wt.CheckedAt),
+			Next:         timePtr(wt.Next),
 			FailingSince: timePtr(wt.FailingSince),
 			Error:        wt.Error,
 		},
@@ -178,8 +181,10 @@ func (s *server) statusJSON() statusJSON {
 	return st
 }
 
-// refresh scans the library now, and answers once done.
+// refresh reads Plex's history, to unmonitor what was watched, and scans
+// the library now. It answers once the scan is done.
 func (s *server) refresh(w http.ResponseWriter, r *http.Request) {
+	s.Watcher.Wake()
 	if s.writeCleanerError(w, "refreshing", s.Cleaner.Refresh(r.Context())) {
 		return
 	}

@@ -38,9 +38,6 @@ const (
 	shutdownTimeout = 10 * time.Second
 )
 
-// watchInterval is how often Plex's history is read. The tests shorten it.
-var watchInterval = watcher.DefaultInterval
-
 func main() {
 	healthcheck := flag.Bool("healthcheck", false, "check that the running arrumarr is healthy and exit")
 	flag.Parse()
@@ -106,7 +103,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer, ln n
 	}()
 
 	members := &household.Household{Store: db, Logger: logger}
-	w := &watcher.Watcher{Store: db, Logger: logger, Interval: watchInterval}
+	w := &watcher.Watcher{Store: db, Logger: logger}
 	c := &cleaner.Cleaner{Store: db, Logger: logger}
 	l := &live{
 		store:     db,

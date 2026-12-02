@@ -33,8 +33,10 @@ type scanJSON struct {
 type watcherJSON struct {
 	// HandledUntil is when the latest play handled was made.
 	HandledUntil *time.Time `json:"handledUntil,omitempty"`
-	// CheckedAt is when the history was last read through.
+	// CheckedAt is when the history was last read through, and Next when
+	// it is read next.
 	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+	Next      *time.Time `json:"next,omitempty"`
 	// FailingSince is when unmonitoring started failing, and Error why it
 	// last did.
 	FailingSince *time.Time `json:"failingSince,omitempty"`

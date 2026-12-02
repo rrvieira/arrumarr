@@ -23,9 +23,6 @@ import (
 )
 
 const (
-	// DefaultInterval is how often the history is read, unless told
-	// otherwise: unmonitoring happens minutes after a play.
-	DefaultInterval = 2 * time.Minute
 	// lookback is how long before the last play handled the history is read
 	// from, for the plays Plex adds late, as those of downloads watched
 	// offline: they have new IDs, but older times.
@@ -81,6 +78,8 @@ type Config struct {
 	Members Members
 	// Notifier is nil when the owner can't be warned.
 	Notifier Notifier
+	// Interval is how often the history is read.
+	Interval time.Duration
 	// WarnAfter is how long unmonitoring fails before the owner is warned.
 	WarnAfter time.Duration
 }
@@ -92,8 +91,10 @@ type Status struct {
 	// HandledUntil is when the latest play handled was made, zero before
 	// the first start.
 	HandledUntil time.Time
-	// CheckedAt is when the history was last read through.
+	// CheckedAt is when the history was last read through, and Next when
+	// it is read next.
 	CheckedAt time.Time
+	Next      time.Time
 	// FailingSince is when the failures in a row started, zero while all
 	// is well, and Error the last one.
 	FailingSince time.Time
@@ -106,8 +107,6 @@ type Status struct {
 type Watcher struct {
 	Store  Store
 	Logger *slog.Logger
-	// Interval is how often the history is read, DefaultInterval when 0.
-	Interval time.Duration
 
 	// now returns the current time, which is time.Now when nil.
 	now func() time.Time
@@ -126,11 +125,20 @@ func (w *Watcher) Configure(cfg Config) {
 	w.mu.Lock()
 	w.config = &cfg
 	w.status.Configured = true
+	w.mu.Unlock()
+	w.Wake()
+}
+
+// Wake has the watcher read the history now, rather than at the next
+// interval.
+func (w *Watcher) Wake() {
+	w.mu.Lock()
 	wake := w.wakeup()
 	w.mu.Unlock()
 	select {
 	case wake <- struct{}{}:
 	default:
+		// Woken already.
 	}
 }
 
@@ -141,8 +149,8 @@ func (w *Watcher) Status() Status {
 	return w.status
 }
 
-// Run reads the history every few minutes, once configured, until ctx is
-// done. It returns ctx.Err().
+// Run reads the history at the interval of its Config, once configured,
+// until ctx is done. It returns ctx.Err().
 func (w *Watcher) Run(ctx context.Context) error {
 	w.mu.Lock()
 	wake := w.wakeup()
@@ -153,18 +161,30 @@ func (w *Watcher) Run(ctx context.Context) error {
 		w.mu.Unlock()
 	}
 	for {
+		var timer *time.Timer
+		var due <-chan time.Time
 		if cfg, ok := w.configuration(); ok {
+			// A wake-up asked for this pass already.
+			select {
+			case <-wake:
+			default:
+			}
 			w.pass(ctx, cfg)
+			timer = time.NewTimer(cfg.Interval)
+			due = timer.C
+			w.mu.Lock()
+			w.status.Next = w.clock().Add(cfg.Interval)
+			w.mu.Unlock()
 		}
-		timer := time.NewTimer(cmp.Or(w.Interval, DefaultInterval))
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return ctx.Err()
 		case <-wake:
-		case <-timer.C:
+		case <-due:
 		}
-		timer.Stop()
+		if timer != nil {
+			timer.Stop()
+		}
 	}
 }
 

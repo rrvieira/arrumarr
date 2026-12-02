@@ -89,6 +89,7 @@ func (l *live) apply(s settings.Settings) error {
 		Sonarr:    sonarr,
 		Members:   l.household,
 		Notifier:  failures,
+		Interval:  cfg.WatchInterval,
 		WarnAfter: cfg.WarnAfter,
 	})
 	l.cleaner.Configure(cleaner.Config{
