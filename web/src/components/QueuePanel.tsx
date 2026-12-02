@@ -32,6 +32,7 @@ export function QueuePanel({ queue, onRemove, disabled }: Props) {
               <span className="queue-title">{d.title}</span>
               <span className="muted small">
                 {formatSize(d.size)} · {describe(d)}
+                {d.removeSeries && d.status !== 'deleted' && d.status !== 'skipped' && ' · then the series, if nothing of it is left'}
               </span>
               {d.error && <span className="queue-error small">{d.error}</span>}
             </div>

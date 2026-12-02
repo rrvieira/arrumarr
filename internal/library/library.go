@@ -107,6 +107,8 @@ type SeriesInfo struct {
 	PosterURL string
 	// Ended is true when no more seasons are expected.
 	Ended bool
+	// SpecialFiles counts the files of its specials, which are no item.
+	SpecialFiles int
 	// Seasons are those Sonarr knows, but the specials, by number.
 	Seasons []SeasonInfo
 }
@@ -251,11 +253,12 @@ func (s *Snapshot) Item(k Key, now time.Time) (Item, bool) {
 }
 
 // Without returns a copy of s in which the item with the given key has no
-// files, as once deleted. s is left as it is.
+// files, as once deleted, or without the series with the given key. s is
+// left as it is.
 func (s *Snapshot) Without(k Key) *Snapshot {
 	c := *s
 	c.Movies = slices.DeleteFunc(slices.Clone(s.Movies), func(m MovieInfo) bool { return MovieKey(m.TMDBID) == k })
-	c.Series = slices.Clone(s.Series)
+	c.Series = slices.DeleteFunc(slices.Clone(s.Series), func(sr SeriesInfo) bool { return SeriesKey(sr.TVDBID) == k })
 	for i, sr := range c.Series {
 		for j, season := range sr.Seasons {
 			if SeasonKey(sr.TVDBID, season.Number) != k {
@@ -369,4 +372,73 @@ func later(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// SeriesState tells what is left of a series on disk, which tells whether
+// deleting some of its seasons leaves nothing.
+type SeriesState struct {
+	Key    Key
+	TVDBID int
+	Title  string
+	Ended  bool
+	// LastSeason is the number of its last season with episodes, 0 if none
+	// has any.
+	LastSeason int
+	// SeasonsOnDisk are the numbers of the seasons with files.
+	SeasonsOnDisk  []int
+	SpecialsOnDisk bool
+}
+
+// SeriesState returns the state of the series with the given TVDB ID. It
+// reports false when s has no such series.
+func (s *Snapshot) SeriesState(tvdbID int) (SeriesState, bool) {
+	i := slices.IndexFunc(s.Series, func(sr SeriesInfo) bool { return sr.TVDBID == tvdbID })
+	if i < 0 {
+		return SeriesState{}, false
+	}
+	sr := s.Series[i]
+	st := SeriesState{
+		Key:            SeriesKey(sr.TVDBID),
+		TVDBID:         sr.TVDBID,
+		Title:          sr.Title,
+		Ended:          sr.Ended,
+		SpecialsOnDisk: sr.SpecialFiles > 0,
+		SeasonsOnDisk:  []int{},
+	}
+	for _, season := range sr.Seasons {
+		if len(season.Episodes) > 0 {
+			st.LastSeason = max(st.LastSeason, season.Number)
+		}
+		if slices.ContainsFunc(season.Episodes, func(e Episode) bool { return e.FileID != 0 }) {
+			st.SeasonsOnDisk = append(st.SeasonsOnDisk, season.Number)
+		}
+	}
+	return st, true
+}
+
+// Removable tells whether the series can be removed from Sonarr once the
+// seasons that deleting tells are deleted: it ended, its last season is
+// among them, and they are all it has on disk, specials included. The last
+// season being deleted tells it was watched, since only seasons watched
+// whole are suggested. web/src/series.ts mirrors it.
+func (st SeriesState) Removable(deleting func(Key) bool) bool {
+	if !st.Ended || st.LastSeason == 0 || st.SpecialsOnDisk || !deleting(SeasonKey(st.TVDBID, st.LastSeason)) {
+		return false
+	}
+	for _, n := range st.SeasonsOnDisk {
+		if !deleting(SeasonKey(st.TVDBID, n)) {
+			return false
+		}
+	}
+	return true
+}
+
+// TVDBID returns the TVDB ID of a season or series key, or 0 for another
+// key.
+func (k Key) TVDBID() int {
+	if kind := k.Kind(); kind != Season && kind != Series {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.Split(string(k), ":")[1])
+	return n
 }

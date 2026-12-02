@@ -2,6 +2,7 @@ package library
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -288,5 +289,49 @@ func TestWithout(t *testing.T) {
 	}
 	if len(Suggest(snap, Decisions{}, rules, now)) != 3 {
 		t.Errorf("the original snapshot changed")
+	}
+}
+
+func TestSeriesState(t *testing.T) {
+	sr := SeriesInfo{TVDBID: 9, Title: "Show", Ended: true, Seasons: []SeasonInfo{
+		season(1, plays(owner, 300)),
+		season(2, plays(owner, 300)),
+		season(3),
+	}}
+	sr.Seasons[2].Episodes = []Episode{{SonarrID: 1, Number: 1}} // known, never downloaded
+	snap := &Snapshot{Series: []SeriesInfo{sr}}
+	st, ok := snap.SeriesState(9)
+	if !ok || st.LastSeason != 3 || !reflect.DeepEqual(st.SeasonsOnDisk, []int{1, 2}) {
+		t.Fatalf("state = %+v", st)
+	}
+	deleting := func(keys ...Key) func(Key) bool {
+		return func(k Key) bool { return slices.Contains(keys, k) }
+	}
+	// The last season, 3, was never downloaded, so never watched.
+	if st.Removable(deleting(SeasonKey(9, 1), SeasonKey(9, 2))) {
+		t.Error("removable without its last season")
+	}
+
+	sr.Seasons = sr.Seasons[:2]
+	snap = &Snapshot{Series: []SeriesInfo{sr}}
+	st, _ = snap.SeriesState(9)
+	for _, tt := range []struct {
+		name     string
+		st       SeriesState
+		deleting []Key
+		want     bool
+	}{
+		{"all its seasons, the last included", st, []Key{SeasonKey(9, 1), SeasonKey(9, 2)}, true},
+		{"the last, with another left", st, []Key{SeasonKey(9, 2)}, false},
+		{"all but the last", st, []Key{SeasonKey(9, 1)}, false},
+		{"still running", func() SeriesState { s := st; s.Ended = false; return s }(), []Key{SeasonKey(9, 1), SeasonKey(9, 2)}, false},
+		{"specials left", func() SeriesState { s := st; s.SpecialsOnDisk = true; return s }(), []Key{SeasonKey(9, 1), SeasonKey(9, 2)}, false},
+	} {
+		if got := tt.st.Removable(deleting(tt.deleting...)); got != tt.want {
+			t.Errorf("%s: removable = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if k := SeasonKey(9, 2); k.TVDBID() != 9 || SeriesKey(9).TVDBID() != 9 || MovieKey(9).TVDBID() != 0 {
+		t.Error("TVDBID of keys")
 	}
 }

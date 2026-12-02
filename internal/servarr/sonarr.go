@@ -168,3 +168,11 @@ func (s *Sonarr) Unmonitor(ctx context.Context, episodeIDs ...int) error {
 func (s *Sonarr) DeleteEpisodeFile(ctx context.Context, id int) error {
 	return s.c.do(ctx, http.MethodDelete, "episodefile/"+strconv.Itoa(id), nil, nil, nil)
 }
+
+// DeleteSeries removes the series with the given ID from the library, and
+// deletes its folder with what is left in it. It is not excluded from being
+// added again.
+func (s *Sonarr) DeleteSeries(ctx context.Context, id int) error {
+	q := url.Values{"deleteFiles": {"true"}, "addImportListExclusion": {"false"}}
+	return s.c.do(ctx, http.MethodDelete, "series/"+strconv.Itoa(id), q, nil, nil)
+}

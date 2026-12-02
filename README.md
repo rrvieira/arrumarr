@@ -32,6 +32,7 @@ Each suggestion shows who watched it and when, how much of it the others watched
 
 - A movie is removed from Radarr, files and all. It isn't excluded from being added again.
 - A season's episodes are unmonitored in Sonarr, then their files are deleted. The season and the series stay monitored as they were, so episodes added later, to this season or others, are downloaded as before. To get the season back, monitor its episodes again.
+- When the seasons you delete leave a series empty, the series ended, and its last season is among them (so someone watched it), the confirmation offers to remove the series from Sonarr too, ticked by default. Its folder goes with it, and it isn't excluded from being added again. It is only removed once Sonarr has no file of it left, specials included.
 
 Deleting is for good, unless Radarr or Sonarr have a recycling bin set (Settings → Media Management): the files then go there, and their space is only freed once the bin is emptied.
 

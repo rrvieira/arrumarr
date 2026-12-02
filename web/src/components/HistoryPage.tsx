@@ -99,7 +99,12 @@ function ActionRow({ action: a }: { action: Action }) {
       <div className="row-text">
         <span className="row-title">{a.title}</span>
         <span className="muted small">
-          {deleted ? `Deleted, freeing ${formatSize(a.size ?? 0)}` : `Unmonitored, watched by ${a.member}`} · {formatWhen(a.at)}
+          {!deleted
+            ? `Unmonitored, watched by ${a.member}`
+            : a.key.startsWith('series:')
+              ? 'Removed the series from Sonarr, once nothing of it was left'
+              : `Deleted, freeing ${formatSize(a.size ?? 0)}`}{' '}
+          · {formatWhen(a.at)}
         </span>
       </div>
     </li>

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { ApiError, deleteItems, keep, postpone, unqueue, type List, type Suggestion } from '../api'
 import type { Notice } from '../notice'
 import { formatSize, itemName, plural } from '../format'
+import { DeleteDialog } from './DeleteDialog'
 import { QueuePanel } from './QueuePanel'
 import { State } from './State'
 import { SuggestionCard } from './SuggestionCard'
@@ -25,6 +26,8 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
   const [filter, setFilter] = useState<Filter>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  // The suggestions whose deletion is being confirmed.
+  const [confirming, setConfirming] = useState<Suggestion[] | null>(null)
 
   const shown = list.suggestions.filter((s) => filter === 'all' || s.kind === filter)
   // Those gone from the list since they were selected don't count.
@@ -46,13 +49,11 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
     }
   }
 
-  const remove = (ss: Suggestion[]) => {
+  const remove = (ss: Suggestion[], removeSeries: string[]) => {
+    setConfirming(null)
     const what = ss.length === 1 ? `“${itemName(ss[0])}”` : plural(ss.length, 'item')
-    const kinds = [ss.some((s) => s.kind === 'movie') && 'Radarr', ss.some((s) => s.kind === 'season') && 'Sonarr'].filter(Boolean)
-    const msg = `Delete ${what}? ${kinds.join(' and ')} delete${kinds.length === 1 ? 's' : ''} the files, ${formatSize(total(ss))}, one item at a time.`
-    if (!window.confirm(msg)) return
     void act(
-      () => deleteItems(ss.map((s) => s.key)),
+      () => deleteItems(ss.map((s) => s.key), removeSeries),
       ss.length === 1 ? `${what} is queued for deletion.` : `${what} are queued for deletion.`,
     )
   }
@@ -123,13 +124,23 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
                 selected={selected.has(s.key)}
                 disabled={busy}
                 onSelect={() => toggle(s.key)}
-                onDelete={() => remove([s])}
+                onDelete={() => setConfirming([s])}
                 onPostpone={() => putOff([s])}
                 onKeep={(series) => keepForever(s, series)}
               />
             ))}
           </div>
         </>
+      )}
+
+      {confirming && (
+        <DeleteDialog
+          items={confirming}
+          series={list.series}
+          queue={list.queue}
+          onCancel={() => setConfirming(null)}
+          onConfirm={(removeSeries) => remove(confirming, removeSeries)}
+        />
       )}
 
       {chosen.length > 0 && (
@@ -140,7 +151,7 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
           <button type="button" className="btn" disabled={busy} onClick={() => putOff(chosen)}>
             <Clock size={16} aria-hidden /> Postpone
           </button>
-          <button type="button" className="btn danger-solid" disabled={busy} onClick={() => remove(chosen)}>
+          <button type="button" className="btn danger-solid" disabled={busy} onClick={() => setConfirming(chosen)}>
             <Trash2 size={16} aria-hidden /> Delete
           </button>
           <button type="button" className="icon-btn" aria-label="Clear the selection" onClick={() => setSelected(new Set())}>

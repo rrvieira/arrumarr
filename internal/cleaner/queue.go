@@ -3,9 +3,11 @@ package cleaner
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/rrvieira/arrumarr/internal/library"
+	"github.com/rrvieira/arrumarr/internal/servarr"
 )
 
 // retryQueue is how soon the queue is looked at again after failing to.
@@ -53,68 +55,130 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 		return
 	}
 	c.Logger.Info("deleting", "item", d.Title)
-	status, problem, size := c.deleteItem(ctx, cfg, d)
+	o := c.deleteItem(ctx, cfg, d)
 	if ctx.Err() != nil {
 		// It is queued again on the next start, and checked again.
 		return
 	}
 
 	now := c.clock()
-	d.Status, d.Error, d.FinishedAt = status, problem, now
-	var action *library.Action
-	switch status {
+	d.Status, d.Error, d.FinishedAt = o.status, o.problem, now
+	var actions []library.Action
+	switch o.status {
 	case library.StatusDeleted:
-		d.Size = size
-		action = &library.Action{Kind: library.Deleted, Key: d.Key, Title: d.Title, Size: size, At: now}
+		d.Size = o.size
+		actions = append(actions, library.Action{Kind: library.Deleted, Key: d.Key, Title: d.Title, Size: o.size, At: now})
+		if o.series != "" {
+			actions = append(actions, library.Action{Kind: library.Deleted, Key: d.Key.SeriesKey(), Title: o.series, At: now})
+		}
 		c.mu.Lock()
 		if c.snapshot != nil {
 			c.snapshot = c.snapshot.Without(d.Key)
+			if o.series != "" {
+				c.snapshot = c.snapshot.Without(d.Key.SeriesKey())
+			}
 		}
 		c.mu.Unlock()
-		c.Logger.Info("deleted", "item", d.Title, "size", size)
+		c.Logger.Info("deleted", "item", d.Title, "size", o.size)
+		if o.series != "" {
+			c.Logger.Info("removed its series from Sonarr", "series", o.series)
+		}
+		if o.problem != "" {
+			c.Logger.Error("removing its series from Sonarr", "item", d.Title, "error", o.problem)
+		}
 	case library.StatusSkipped:
-		c.Logger.Info("not deleted", "item", d.Title, "reason", problem)
+		c.Logger.Info("not deleted", "item", d.Title, "reason", o.problem)
 	default:
-		c.Logger.Error("deleting failed", "item", d.Title, "error", problem)
+		c.Logger.Error("deleting failed", "item", d.Title, "error", o.problem)
 	}
-	if err := c.Store.FinishDeletion(ctx, d, action); err != nil {
+	if err := c.Store.FinishDeletion(ctx, d, actions); err != nil {
 		c.Logger.Error("recording a deletion", "item", d.Title, "error", err)
 	}
 }
 
+// outcome is how a deletion went.
+type outcome struct {
+	status library.DeletionStatus
+	// problem tells why it wasn't deleted, or, once deleted, why its series
+	// couldn't be removed.
+	problem string
+	// size is what was freed.
+	size int64
+	// series is the title of the series removed from Sonarr, if it was.
+	series string
+}
+
 // deleteItem deletes the item of d, once it checked that it still is to be: it
-// still meets the conditions of a suggestion, and nobody is playing it. It
-// returns how that went, why if it wasn't deleted, and what was freed.
-// c.scanning must be held.
-func (c *Cleaner) deleteItem(ctx context.Context, cfg Config, d library.Deletion) (library.DeletionStatus, string, int64) {
+// still meets the conditions of a suggestion, and nobody is playing it. For a
+// season to remove its series, it then removes the series, if it ended and
+// nothing of it is left on disk. c.scanning must be held.
+func (c *Cleaner) deleteItem(ctx context.Context, cfg Config, d library.Deletion) outcome {
+	status, problem, size, it := c.deleteChecked(ctx, cfg, d)
+	o := outcome{status: status, problem: problem, size: size}
+	if status != library.StatusDeleted || !d.RemoveSeries || it.Kind != library.Season {
+		return o
+	}
+	removed, err := removeIfEmpty(ctx, cfg.Sonarr, it.SonarrID)
+	switch {
+	case err != nil:
+		o.problem = "Deleted, but its series couldn't be removed from Sonarr: " + err.Error()
+	case removed:
+		o.series = it.Title
+	}
+	return o
+}
+
+// removeIfEmpty removes the series with the given ID from Sonarr if it ended
+// and has no files left, specials included, as Sonarr tells now. It reports
+// whether it did.
+func removeIfEmpty(ctx context.Context, sonarr Sonarr, id int) (bool, error) {
+	files, err := sonarr.EpisodeFiles(ctx, id)
+	if err != nil || len(files) > 0 {
+		return false, err
+	}
+	shows, err := sonarr.Series(ctx)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(shows, func(sr servarr.Series) bool { return sr.ID == id })
+	if i < 0 || !shows[i].Ended {
+		return false, nil
+	}
+	return true, sonarr.DeleteSeries(ctx, id)
+}
+
+// deleteChecked deletes the item of d, once it checked that it still is to
+// be. It returns how that went, why if it wasn't deleted, what was freed,
+// and the item.
+func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, d library.Deletion) (library.DeletionStatus, string, int64, library.Item) {
 	snap := c.current()
 	if snap == nil || c.clock().Sub(snap.At) > fresh {
 		var err error
 		if snap, err = c.scanLocked(ctx, cfg); err != nil {
-			return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0
+			return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0, library.Item{}
 		}
 	}
 	now := c.clock()
 	it, found := snap.Item(d.Key, now)
 	if !found {
-		return library.StatusSkipped, "It is no longer in Radarr or Sonarr.", 0
+		return library.StatusSkipped, "It is no longer in Radarr or Sonarr.", 0, library.Item{}
 	}
 	decisions, err := c.Store.Decisions(ctx)
 	if err != nil {
-		return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0
+		return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0, library.Item{}
 	}
 	delete(decisions.Queued, d.Key)
 	if s, reason := library.Evaluate(it, decisions, cfg.Rules, now); reason != "" {
-		return library.StatusSkipped, explain(reason, s, cfg.Rules), 0
+		return library.StatusSkipped, explain(reason, s, cfg.Rules), 0, library.Item{}
 	}
 
 	playing, err := cfg.Plex.Playing(ctx)
 	if err != nil {
-		return library.StatusFailed, "Couldn't check that nobody is playing it: " + err.Error(), 0
+		return library.StatusFailed, "Couldn't check that nobody is playing it: " + err.Error(), 0, library.Item{}
 	}
 	for _, rk := range playing {
 		if snap.RatingKeys[rk] == d.Key {
-			return library.StatusSkipped, "Someone was playing it.", 0
+			return library.StatusSkipped, "Someone was playing it.", 0, library.Item{}
 		}
 	}
 
@@ -125,9 +189,9 @@ func (c *Cleaner) deleteItem(ctx context.Context, cfg Config, d library.Deletion
 		err = deleteSeason(ctx, cfg.Sonarr, it)
 	}
 	if err != nil {
-		return library.StatusFailed, err.Error(), 0
+		return library.StatusFailed, err.Error(), 0, library.Item{}
 	}
-	return library.StatusDeleted, "", it.Size
+	return library.StatusDeleted, "", it.Size, it
 }
 
 // deleteSeason unmonitors the episodes of the season, so that Sonarr doesn't

@@ -37,7 +37,7 @@ type Cleaner interface {
 	Status() cleaner.Status
 	Refresh(ctx context.Context) error
 	Suggestions(ctx context.Context) (cleaner.List, error)
-	Delete(ctx context.Context, keys []library.Key) error
+	Delete(ctx context.Context, keys, removeSeries []library.Key) error
 	Postpone(ctx context.Context, keys []library.Key) error
 	Keep(ctx context.Context, key library.Key, wholeSeries bool) error
 	Unkeep(ctx context.Context, key library.Key) error
@@ -231,26 +231,45 @@ type keysRequest struct {
 // invalid, it replies with an error and returns false.
 func keys(w http.ResponseWriter, r *http.Request) ([]library.Key, bool) {
 	var req keysRequest
-	if !decodeBody(w, r, &req) {
+	if !decodeBody(w, r, &req) || !validKeys(w, req.Keys) {
 		return nil, false
-	}
-	if len(req.Keys) == 0 {
-		writeError(w, http.StatusBadRequest, "no keys")
-		return nil, false
-	}
-	for _, k := range req.Keys {
-		if kind := k.Kind(); kind != library.Movie && kind != library.Season {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid key %q", k))
-			return nil, false
-		}
 	}
 	return req.Keys, true
 }
 
-// delete queues suggestions for deletion, and answers with the list.
+// validKeys checks the keys of the items of a request. When they are
+// missing or invalid, it replies with an error and returns false.
+func validKeys(w http.ResponseWriter, ks []library.Key) bool {
+	if len(ks) == 0 {
+		writeError(w, http.StatusBadRequest, "no keys")
+		return false
+	}
+	for _, k := range ks {
+		if kind := k.Kind(); kind != library.Movie && kind != library.Season {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid key %q", k))
+			return false
+		}
+	}
+	return true
+}
+
+// delete queues suggestions for deletion, with the series to remove from
+// Sonarr once they are empty, and answers with the list.
 func (s *server) delete(w http.ResponseWriter, r *http.Request) {
-	ks, ok := keys(w, r)
-	if !ok || s.writeCleanerError(w, "queuing deletions", s.Cleaner.Delete(r.Context(), ks)) {
+	var req struct {
+		Keys         []library.Key `json:"keys"`
+		RemoveSeries []library.Key `json:"removeSeries"`
+	}
+	if !decodeBody(w, r, &req) || !validKeys(w, req.Keys) {
+		return
+	}
+	for _, k := range req.RemoveSeries {
+		if k.Kind() != library.Series {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid series key %q", k))
+			return
+		}
+	}
+	if s.writeCleanerError(w, "queuing deletions", s.Cleaner.Delete(r.Context(), req.Keys, req.RemoveSeries)) {
 		return
 	}
 	s.suggestions(w, r)
@@ -492,6 +511,10 @@ func (s *server) writeCleanerError(w http.ResponseWriter, doing string, err erro
 	}
 	if nse, ok := errors.AsType[*cleaner.NotSuggestedError](err); ok {
 		writeError(w, http.StatusConflict, nse.Error())
+		return true
+	}
+	if nre, ok := errors.AsType[*cleaner.NotRemovableError](err); ok {
+		writeError(w, http.StatusConflict, nre.Error())
 		return true
 	}
 	switch {

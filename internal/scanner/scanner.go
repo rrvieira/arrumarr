@@ -158,6 +158,8 @@ func build(now time.Time, members []library.Member, plays []plex.Play, items []p
 		for _, stats := range sh.series.Seasons {
 			if stats.Number > 0 {
 				info.Seasons = append(info.Seasons, library.SeasonInfo{Number: stats.Number, Size: stats.Size})
+			} else {
+				info.SpecialFiles += stats.Files
 			}
 		}
 		slices.SortFunc(info.Seasons, func(a, b library.SeasonInfo) int { return cmp.Compare(a.Number, b.Number) })

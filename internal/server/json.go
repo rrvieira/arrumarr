@@ -49,6 +49,19 @@ type listJSON struct {
 	ScannedAt   *time.Time       `json:"scannedAt"`
 	Suggestions []suggestionJSON `json:"suggestions"`
 	Queue       []deletionJSON   `json:"queue"`
+	// Series tells, of the series of the seasons suggested, whether
+	// deleting seasons empties them.
+	Series []seriesJSON `json:"series"`
+}
+
+type seriesJSON struct {
+	Key   library.Key `json:"key"`
+	Title string      `json:"title"`
+	Ended bool        `json:"ended"`
+	// LastSeason is the number of its last season with episodes, 0 if none.
+	LastSeason     int   `json:"lastSeason"`
+	SeasonsOnDisk  []int `json:"seasonsOnDisk"`
+	SpecialsOnDisk bool  `json:"specialsOnDisk"`
 }
 
 type suggestionJSON struct {
@@ -93,11 +106,14 @@ type deletionJSON struct {
 	Size  int64        `json:"size"`
 	// Status is a library.DeletionStatus, and Error why it was skipped or
 	// failed.
-	Status     string     `json:"status"`
-	Error      string     `json:"error,omitempty"`
-	QueuedAt   time.Time  `json:"queuedAt"`
-	StartedAt  *time.Time `json:"startedAt,omitempty"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Status string `json:"status"`
+	// RemoveSeries tells, for a season, that its series is removed from
+	// Sonarr once nothing of it is left.
+	RemoveSeries bool       `json:"removeSeries"`
+	Error        string     `json:"error,omitempty"`
+	QueuedAt     time.Time  `json:"queuedAt"`
+	StartedAt    *time.Time `json:"startedAt,omitempty"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 }
 
 func toListJSON(l cleaner.List) listJSON {
@@ -105,6 +121,11 @@ func toListJSON(l cleaner.List) listJSON {
 		ScannedAt:   timePtr(l.ScannedAt),
 		Suggestions: make([]suggestionJSON, len(l.Suggestions)),
 		Queue:       make([]deletionJSON, len(l.Queue)),
+		Series:      make([]seriesJSON, len(l.Series)),
+	}
+	for i, st := range l.Series {
+		resp.Series[i] = seriesJSON{Key: st.Key, Title: st.Title, Ended: st.Ended, LastSeason: st.LastSeason,
+			SeasonsOnDisk: st.SeasonsOnDisk, SpecialsOnDisk: st.SpecialsOnDisk}
 	}
 	for i, s := range l.Suggestions {
 		sj := suggestionJSON{
@@ -130,16 +151,17 @@ func toListJSON(l cleaner.List) listJSON {
 	}
 	for i, d := range l.Queue {
 		resp.Queue[i] = deletionJSON{
-			ID:         d.ID,
-			Key:        d.Key,
-			Kind:       d.Kind,
-			Title:      d.Title,
-			Size:       d.Size,
-			Status:     string(d.Status),
-			Error:      d.Error,
-			QueuedAt:   d.QueuedAt,
-			StartedAt:  timePtr(d.StartedAt),
-			FinishedAt: timePtr(d.FinishedAt),
+			ID:           d.ID,
+			Key:          d.Key,
+			Kind:         d.Kind,
+			Title:        d.Title,
+			Size:         d.Size,
+			Status:       string(d.Status),
+			RemoveSeries: d.RemoveSeries,
+			Error:        d.Error,
+			QueuedAt:     d.QueuedAt,
+			StartedAt:    timePtr(d.StartedAt),
+			FinishedAt:   timePtr(d.FinishedAt),
 		}
 	}
 	return resp

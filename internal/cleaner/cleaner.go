@@ -46,6 +46,17 @@ var (
 	ErrNotQueued = errors.New("its deletion started already")
 )
 
+// NotRemovableError is returned when asked to remove a series from Sonarr
+// that the deletions asked for don't empty: it didn't end, its last season
+// isn't among them, or other files of it would be left.
+type NotRemovableError struct {
+	Key library.Key
+}
+
+func (e *NotRemovableError) Error() string {
+	return fmt.Sprintf("%s can't be removed from Sonarr: the seasons deleted wouldn't leave it empty, ended, with its last season watched", e.Key)
+}
+
 // NotSuggestedError is returned when deciding about an item that isn't
 // suggested, or no longer is.
 type NotSuggestedError struct {
@@ -73,6 +84,7 @@ type Sonarr interface {
 	scanner.Sonarr
 	Unmonitor(ctx context.Context, episodeIDs ...int) error
 	DeleteEpisodeFile(ctx context.Context, id int) error
+	DeleteSeries(ctx context.Context, id int) error
 }
 
 // Notifier tells the owner of suggestions.
@@ -96,8 +108,9 @@ type Store interface {
 	Postponed(ctx context.Context) ([]library.Decision, error)
 
 	// Enqueue queues the deletions, in order, but those of items queued
-	// already.
-	Enqueue(ctx context.Context, ds []library.Deletion) error
+	// already. The seasons of the series in removeSeries, those queued
+	// already included, are to remove their series once it is empty.
+	Enqueue(ctx context.Context, ds []library.Deletion, removeSeries []library.Key) error
 	// Unqueue removes a queued deletion. It reports false when there is no
 	// such deletion, and returns it unchanged when it isn't queued.
 	Unqueue(ctx context.Context, id int64) (library.Deletion, bool, error)
@@ -105,9 +118,9 @@ type Store interface {
 	NextQueued(ctx context.Context) (library.Deletion, bool, error)
 	// StartDeletion reports false when the deletion isn't queued anymore.
 	StartDeletion(ctx context.Context, id int64) (bool, error)
-	// FinishDeletion records how a deletion ended, and the action, if any,
+	// FinishDeletion records how a deletion ended, and the actions it took,
 	// at once.
-	FinishDeletion(ctx context.Context, d library.Deletion, action *library.Action) error
+	FinishDeletion(ctx context.Context, d library.Deletion, actions []library.Action) error
 	// RequeueDeleting queues again the deletions a stop interrupted.
 	RequeueDeleting(ctx context.Context) (int, error)
 	// Deletions returns those queued or being deleted, and those finished
@@ -366,6 +379,9 @@ type List struct {
 	// Queue holds the deletions queued and under way, and those finished
 	// lately.
 	Queue []library.Deletion
+	// Series are the states of the series of the seasons suggested, which
+	// tell whether deleting seasons empties them.
+	Series []library.SeriesState
 }
 
 // Suggestions returns the current suggestions, and the queue of deletions.
@@ -400,6 +416,16 @@ func (c *Cleaner) Suggestions(ctx context.Context) (List, error) {
 		list.Suggestions = append(list.Suggestions, Suggestion{Suggestion: s, Failure: failure})
 	}
 	list.ScannedAt, list.Members = snap.At, snap.Members
+	list.Series = []library.SeriesState{}
+	for _, s := range suggestions {
+		tvdb := s.Key.TVDBID()
+		if s.Kind != library.Season || slices.ContainsFunc(list.Series, func(st library.SeriesState) bool { return st.TVDBID == tvdb }) {
+			continue
+		}
+		if st, ok := snap.SeriesState(tvdb); ok {
+			list.Series = append(list.Series, st)
+		}
+	}
 	return list, nil
 }
 
@@ -432,18 +458,37 @@ func (c *Cleaner) suggested(ctx context.Context, keys []library.Key) ([]library.
 }
 
 // Delete queues the suggestions with the given keys for deletion, in that
-// order.
-func (c *Cleaner) Delete(ctx context.Context, keys []library.Key) error {
+// order. The series in removeSeries are removed from Sonarr once their
+// seasons are deleted, which must leave them empty (see
+// library.SeriesState.Removable), else it returns a *NotRemovableError.
+func (c *Cleaner) Delete(ctx context.Context, keys []library.Key, removeSeries []library.Key) error {
 	suggestions, err := c.suggested(ctx, keys)
 	if err != nil {
 		return err
+	}
+	if len(removeSeries) > 0 {
+		decisions, err := c.Store.Decisions(ctx)
+		if err != nil {
+			return err
+		}
+		deleting := func(k library.Key) bool { return decisions.Queued[k] || slices.Contains(keys, k) }
+		snap := c.current()
+		for _, series := range removeSeries {
+			st, found := snap.SeriesState(series.TVDBID())
+			if series.Kind() != library.Series || !found || !st.Removable(deleting) {
+				return &NotRemovableError{Key: series}
+			}
+		}
 	}
 	ds := make([]library.Deletion, len(suggestions))
 	for i, s := range suggestions {
 		ds[i] = library.Deletion{Key: s.Key, Kind: s.Kind, Title: s.Name(), Size: s.Size, Status: library.StatusQueued, QueuedAt: c.clock()}
 		c.Logger.Info("queued for deletion", "item", ds[i].Title)
 	}
-	if err := c.Store.Enqueue(ctx, ds); err != nil {
+	for _, series := range removeSeries {
+		c.Logger.Info("its series is to be removed from Sonarr once empty", "series", series)
+	}
+	if err := c.Store.Enqueue(ctx, ds, removeSeries); err != nil {
 		return err
 	}
 	c.mu.Lock()
