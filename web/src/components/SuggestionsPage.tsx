@@ -1,11 +1,11 @@
 import { Broom, Clock, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { ApiError, deleteItems, keep, postpone, unqueue, type EmptySeries, type List, type Suggestion } from '../api'
+import { ApiError, deleteItems, keep, postpone, type EmptySeries, type List, type Suggestion } from '../api'
 import type { Notice } from '../notice'
+import { isActive } from '../deletion'
 import { formatSize, itemName, plural } from '../format'
 import { DeleteDialog } from './DeleteDialog'
 import { EmptySeriesPanel } from './EmptySeriesPanel'
-import { QueuePanel } from './QueuePanel'
 import { State } from './State'
 import { SuggestionCard } from './SuggestionCard'
 
@@ -17,13 +17,15 @@ interface Props {
   onList: (list: List) => void
   onNotice: (n: Notice) => void
   onReload: () => void
+  /** Opens the deletions. */
+  onOpenDeletions: () => void
 }
 
 const total = (ss: Suggestion[]) => ss.reduce((sum, s) => sum + s.size, 0)
 
 /** The suggestions, biggest first, to delete, postpone or keep, one at a time
  *  or several at once, and the queue of deletions. */
-export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
+export function SuggestionsPage({ list, onList, onNotice, onReload, onOpenDeletions }: Props) {
   const [filter, setFilter] = useState<Filter>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
@@ -81,6 +83,8 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
       return next
     })
 
+  const waiting = list.queue.filter(isActive)
+
   const counts: Record<Filter, Suggestion[]> = {
     all: list.suggestions,
     movie: list.suggestions.filter((s) => s.kind === 'movie'),
@@ -89,11 +93,24 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
 
   return (
     <>
-      <QueuePanel
-        queue={list.queue}
-        onRemove={(d) => void act(() => unqueue(d.id), `“${d.title}” is out of the queue.`)}
-        disabled={busy}
-      />
+      {waiting.length > 0 && (
+        <div className="notice" role="status">
+          <span>
+            Deleting, one item at a time: {waiting.length} to go, {formatSize(waiting.reduce((sum, d) => sum + d.size, 0))}.
+          </span>
+          <a
+            href="/deletions"
+            onClick={(ev) => {
+              if (ev.button === 0 && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+                ev.preventDefault()
+                onOpenDeletions()
+              }
+            }}
+          >
+            See the deletions
+          </a>
+        </div>
+      )}
 
       {!list.scannedAt ? (
         <State icon={<Broom size={40} className="spin-slow" />} title="Scanning the library…">

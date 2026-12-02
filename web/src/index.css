@@ -170,6 +170,11 @@ button {
   box-shadow: var(--shadow);
 }
 
+/* Inside a page, its gutters are the page's. */
+main .notice {
+  margin: 0;
+}
+
 .notice.error {
   border-left-color: var(--danger);
   padding: 9px 14px;

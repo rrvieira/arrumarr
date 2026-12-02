@@ -1,19 +1,22 @@
-import { Broom, CircleAlert, History as HistoryIcon, ListChecks, Pin, RotateCw, SettingsIcon, X, type LucideIcon } from 'lucide-react'
+import { Broom, CircleAlert, History as HistoryIcon, ListChecks, Pin, RotateCw, SettingsIcon, Trash2, X, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { ApiError, fetchList, fetchStatus, refresh, type List, type Status } from './api'
+import { DeletionsPage } from './components/DeletionsPage'
 import { HistoryPage } from './components/HistoryPage'
 import { KeptPage } from './components/KeptPage'
 import { SettingsPage } from './components/SettingsPage'
 import { SuggestionsPage } from './components/SuggestionsPage'
 import { State } from './components/State'
+import { isActive } from './deletion'
 import { formatWhen } from './format'
 import type { Notice } from './notice'
 
-type Tab = 'suggestions' | 'kept' | 'history' | 'settings'
+type Tab = 'suggestions' | 'deletions' | 'kept' | 'history' | 'settings'
 
 /** The browser URL is the tab shown; Telegram links to the suggestions. */
 const TABS: { tab: Tab; path: string; label: string; icon: LucideIcon }[] = [
   { tab: 'suggestions', path: '/', label: 'Suggestions', icon: ListChecks },
+  { tab: 'deletions', path: '/deletions', label: 'Deletions', icon: Trash2 },
   { tab: 'kept', path: '/kept', label: 'Kept', icon: Pin },
   { tab: 'history', path: '/history', label: 'History', icon: HistoryIcon },
   { tab: 'settings', path: '/settings', label: 'Settings', icon: SettingsIcon },
@@ -60,7 +63,8 @@ export default function App() {
 
   const reload = useCallback(() => setReloads((n) => n + 1), [])
 
-  const busy = !!status?.scan.scanning || !!list?.queue.some((d) => d.status === 'queued' || d.status === 'deleting')
+  const waiting = list?.queue.filter(isActive).length ?? 0
+  const busy = !!status?.scan.scanning || waiting > 0
   useEffect(() => {
     const onPopState = () => setTab(readTab())
     const onVisible = () => {
@@ -159,7 +163,12 @@ export default function App() {
       </State>
     )
   } else if (list) {
-    content = <SuggestionsPage list={list} onList={setList} onNotice={setNotice} onReload={reload} />
+    content =
+      tab === 'deletions' ? (
+        <DeletionsPage list={list} onList={setList} onNotice={setNotice} />
+      ) : (
+        <SuggestionsPage list={list} onList={setList} onNotice={setNotice} onReload={reload} onOpenDeletions={() => open('deletions')} />
+      )
   }
 
   return (
@@ -195,6 +204,7 @@ export default function App() {
               <Icon size={16} aria-hidden />
               <span className="tab-label">{label}</span>
               {t === 'suggestions' && count > 0 && <span className="count">{count}</span>}
+              {t === 'deletions' && waiting > 0 && <span className="count">{waiting}</span>}
             </a>
           ))}
         </nav>
@@ -212,7 +222,7 @@ export default function App() {
           </button>
         </div>
       )}
-      {list && error && tab === 'suggestions' && (
+      {list && error && (tab === 'suggestions' || tab === 'deletions') && (
         <div className="notice error" role="status">
           <span>Couldn't reload: {error.message}</span>
         </div>
