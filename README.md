@@ -28,7 +28,7 @@ Nothing is ever deleted without you choosing it, and Arrumarr never deletes a fi
 
 Each suggestion shows who watched it and when, how much of it the others watched, and what deleting it frees. Biggest first.
 
-**Deleting.** What you choose to delete is queued, and deleted one item at a time. When its turn comes, Arrumarr checks it still meets the conditions above and nobody is playing it, or leaves it alone and tells you why.
+**Deleting.** What you choose to delete is queued, and deleted one item at a time. When its turn comes, Arrumarr checks it still meets the conditions above and nobody is playing it, or leaves it alone and tells you why. When Radarr or Sonarr fail for a passing reason, as Sonarr answering "database is locked" while busy, the request is tried again within a minute, and then the item goes to the end of the queue, twice at most, before it fails.
 
 - A movie is removed from Radarr, files and all. It isn't excluded from being added again.
 - A season's episodes are unmonitored in Sonarr, then their files are deleted. The season and the series stay monitored as they were, so episodes added later, to this season or others, are downloaded as before. To get the season back, monitor its episodes again.

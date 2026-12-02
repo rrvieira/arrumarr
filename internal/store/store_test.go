@@ -169,3 +169,25 @@ func TestPlexClientID(t *testing.T) {
 		t.Errorf("client ID changed: %q, then %q", id, again)
 	}
 }
+
+func TestRequeue(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	a, b := library.MovieKey(1), library.MovieKey(2)
+	if err := s.Enqueue(ctx, []library.Deletion{deletion(a), deletion(b)}); err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := s.NextQueued(ctx)
+	s.StartDeletion(ctx, first.ID)
+	if err := s.Requeue(ctx, first.ID, "Sonarr was busy"); err != nil {
+		t.Fatal(err)
+	}
+	next, _, _ := s.NextQueued(ctx)
+	if next.Key != b {
+		t.Errorf("next = %s, want the one queued after, now first", next.Key)
+	}
+	ds, _ := s.Deletions(ctx, at)
+	if len(ds) != 2 || ds[1].Key != a || ds[1].Status != library.StatusQueued || ds[1].Requeues != 1 || ds[1].Error != "Sonarr was busy" {
+		t.Errorf("deletions = %+v, want the requeued one last", ds)
+	}
+}

@@ -41,7 +41,10 @@ type Deletion struct {
 	// Size is what deleting it frees, as last seen.
 	Size   int64
 	Status DeletionStatus
-	// Error tells why it was skipped, or failed.
+	// Requeues counts the times it went to the end of the queue, after
+	// failing for a passing reason.
+	Requeues int
+	// Error tells why it was skipped, or failed, or queued again.
 	Error      string
 	QueuedAt   time.Time
 	StartedAt  time.Time

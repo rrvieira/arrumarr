@@ -109,6 +109,9 @@ type Store interface {
 	// FinishDeletion records how a deletion ended, and the actions it took,
 	// at once.
 	FinishDeletion(ctx context.Context, d library.Deletion, actions []library.Action) error
+	// Requeue queues the deletion with the given ID again, at the end of
+	// the queue, telling why.
+	Requeue(ctx context.Context, id int64, problem string) error
 	// RequeueDeleting queues again the deletions a stop interrupted.
 	RequeueDeleting(ctx context.Context) (int, error)
 	// Deletions returns those queued or being deleted, and those finished

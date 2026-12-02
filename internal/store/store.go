@@ -86,6 +86,14 @@ var migrations = [][]string{
 		// never change once released.
 		`ALTER TABLE deletions ADD COLUMN remove_series INTEGER NOT NULL DEFAULT 0`,
 	},
+	{
+		// The queue runs by position, then ID: a deletion that failed for a
+		// passing reason goes to the end, requeues counting the times.
+		`ALTER TABLE deletions ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE deletions ADD COLUMN requeues INTEGER NOT NULL DEFAULT 0`,
+		`DROP INDEX deletions_status`,
+		`CREATE INDEX deletions_status ON deletions (status, position, id)`,
+	},
 }
 
 // The names of the values of the state table.
@@ -377,7 +385,8 @@ func (s *Store) Enqueue(ctx context.Context, ds []library.Deletion) error {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO deletions (key, kind, title, size, status, queued_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO deletions (key, kind, title, size, status, queued_at, position)
+VALUES (?, ?, ?, ?, ?, ?, (SELECT coalesce(max(position), 0) + 1 FROM deletions))`,
 				d.Key, d.Kind, d.Title, d.Size, library.StatusQueued, d.QueuedAt.UTC()); err != nil {
 				return err
 			}
@@ -424,7 +433,7 @@ func (s *Store) Unqueue(ctx context.Context, id int64) (library.Deletion, bool, 
 // is.
 func (s *Store) NextQueued(ctx context.Context) (library.Deletion, bool, error) {
 	d, err := scanDeletion(s.db.QueryRowContext(ctx,
-		`SELECT `+deletionColumns+` FROM deletions WHERE status = ? ORDER BY id LIMIT 1`, library.StatusQueued))
+		`SELECT `+deletionColumns+` FROM deletions WHERE status = ? ORDER BY position, id LIMIT 1`, library.StatusQueued))
 	if errors.Is(err, sql.ErrNoRows) {
 		return library.Deletion{}, false, nil
 	}
@@ -467,6 +476,17 @@ func (s *Store) FinishDeletion(ctx context.Context, d library.Deletion, actions 
 	return nil
 }
 
+// Requeue queues the deletion with the given ID again, at the end of the
+// queue, with problem telling why, and counts it.
+func (s *Store) Requeue(ctx context.Context, id int64, problem string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE deletions SET status = ?, started_at = NULL, error = ?, requeues = requeues + 1,
+position = (SELECT coalesce(max(position), 0) + 1 FROM deletions) WHERE id = ?`,
+		library.StatusQueued, problem, id); err != nil {
+		return fmt.Errorf("store: queuing deletion %d again: %w", id, err)
+	}
+	return nil
+}
+
 // RequeueDeleting queues again the deletions left under way when Arrumarr
 // stopped, and returns how many.
 func (s *Store) RequeueDeleting(ctx context.Context) (int, error) {
@@ -484,7 +504,7 @@ func (s *Store) RequeueDeleting(ctx context.Context) (int, error) {
 func (s *Store) Deletions(ctx context.Context, since time.Time) ([]library.Deletion, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+deletionColumns+` FROM deletions
 WHERE status IN (?, ?) OR id IN (SELECT id FROM deletions WHERE status NOT IN (?, ?) ORDER BY id DESC LIMIT ?)
-ORDER BY id`,
+ORDER BY position, id`,
 		library.StatusQueued, library.StatusDeleting, library.StatusQueued, library.StatusDeleting, maxFinished)
 	if err != nil {
 		return nil, fmt.Errorf("store: listing deletions: %w", err)
@@ -652,7 +672,7 @@ ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.u
 	return nil
 }
 
-const deletionColumns = `id, key, kind, title, size, status, error, queued_at, started_at, finished_at`
+const deletionColumns = `id, key, kind, title, size, status, requeues, error, queued_at, started_at, finished_at`
 
 // scanDeletion reads the deletionColumns of a row.
 func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error) {
@@ -661,7 +681,7 @@ func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error)
 		key, kind, status string
 		started, finished sql.NullTime
 	)
-	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
+	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.Requeues, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
 		return library.Deletion{}, err
 	}
 	d.Key, d.Kind, d.Status = library.Key(key), library.Kind(kind), library.DeletionStatus(status)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rrvieira/arrumarr/internal/httpjson"
 	"github.com/rrvieira/arrumarr/internal/library"
 	"github.com/rrvieira/arrumarr/internal/plex"
 	"github.com/rrvieira/arrumarr/internal/servarr"
@@ -42,7 +43,10 @@ type world struct {
 	files    []servarr.EpisodeFile
 	playing  []string
 	failing  error
-	calls    []string
+	// failTimes is how many deletions of movies fail with failing, all of
+	// them when 0.
+	failTimes int
+	calls     []string
 	// daveMonitored is true once the episodes of Dave, empty, are
 	// monitored again.
 	daveMonitored bool
@@ -110,7 +114,13 @@ func (w *world) DeleteMovie(_ context.Context, id int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.failing != nil {
-		return w.failing
+		err := w.failing
+		if w.failTimes > 0 {
+			if w.failTimes--; w.failTimes == 0 {
+				w.failing = nil
+			}
+		}
+		return err
 	}
 	w.record("radarr: delete movie " + strconv.Itoa(id))
 	for i, m := range w.movies {
@@ -529,4 +539,61 @@ func TestEmptySeriesNoLonger(t *testing.T) {
 	if len(f.world.calls) > 0 {
 		t.Errorf("calls = %q, want none", f.world.calls)
 	}
+}
+
+func TestRequeue(t *testing.T) {
+	busy := fmt.Errorf("radarr: DELETE movie/8: %w", &httpjson.StatusError{StatusCode: 500, Body: `{"message": "database is locked"}`})
+	t.Run("busy once", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := context.Background()
+		f.scan(t)
+		if err := f.c.Delete(ctx, []library.Key{dune, matrix}); err != nil {
+			t.Fatal(err)
+		}
+		f.world.mu.Lock()
+		f.world.failing, f.world.failTimes = busy, 1
+		f.world.mu.Unlock()
+		f.drain(t)
+		// Dune failed, went to the end, after The Matrix, then was deleted.
+		if want := []string{"radarr: delete movie 7", "radarr: delete movie 8"}; !reflect.DeepEqual(f.world.calls, want) {
+			t.Errorf("calls = %q, want %q", f.world.calls, want)
+		}
+		if got := f.queue(t); !reflect.DeepEqual(got, []string{"The Matrix (1999): deleted ", "Dune (2021): deleted "}) {
+			t.Errorf("queue = %q, want Dune last, deleted", got)
+		}
+	})
+
+	t.Run("busy for good", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := context.Background()
+		f.scan(t)
+		if err := f.c.Delete(ctx, []library.Key{dune}); err != nil {
+			t.Fatal(err)
+		}
+		f.world.mu.Lock()
+		f.world.failing = busy
+		f.world.mu.Unlock()
+		f.drain(t)
+		got := f.queue(t)
+		if len(got) != 1 || got[0] != "Dune (2021): failed radarr: DELETE movie/8: unexpected status 500: database is locked" {
+			t.Errorf("queue = %q, want failed after %d requeues", got, maxRequeues)
+		}
+	})
+
+	t.Run("not passing", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := context.Background()
+		f.scan(t)
+		if err := f.c.Delete(ctx, []library.Key{dune}); err != nil {
+			t.Fatal(err)
+		}
+		f.world.mu.Lock()
+		f.world.failing = errors.New("radarr: DELETE movie/8: unexpected status 400")
+		f.world.mu.Unlock()
+		f.drain(t)
+		list, _ := f.c.Suggestions(ctx)
+		if len(list.Queue) != 1 || list.Queue[0].Status != library.StatusFailed || list.Queue[0].Requeues != 0 {
+			t.Errorf("queue = %+v, want failed at once", list.Queue)
+		}
+	})
 }
