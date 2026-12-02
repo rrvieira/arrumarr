@@ -1,0 +1,347 @@
+import { CircleAlert, PlugZap, Send, Undo2 } from 'lucide-react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  ApiError,
+  fetchSettings,
+  saveSettings,
+  testPlex,
+  testService,
+  testTelegram,
+  type Problems,
+  type Rules,
+  type Service,
+  type Settings,
+  type SettingsState,
+} from '../api'
+import { SecretField, TextField } from './fields'
+import { State } from './State'
+
+/** The settings as edited: the days stay text until saved. */
+type Draft = Omit<Settings, 'rules'> & { rules: Record<keyof Rules, string> }
+
+const toDraft = (s: Settings): Draft => ({
+  ...s,
+  rules: Object.fromEntries(Object.entries(s.rules).map(([k, v]) => [k, String(v)])) as Draft['rules'],
+})
+
+/** The settings of d, or the problems of the days that aren't numbers. */
+function fromDraft(d: Draft): Settings | Problems {
+  const problems: Problems = {}
+  const rules = {} as Rules
+  for (const [k, v] of Object.entries(d.rules) as [keyof Rules, string][]) {
+    if (!/^\d+$/.test(v.trim())) problems[`rules.${k}`] = 'Enter a number of days'
+    rules[k] = Number(v.trim())
+  }
+  return Object.keys(problems).length > 0 ? problems : { ...d, rules }
+}
+
+const sameURL = (a: string, b: string) => a.trim().replace(/\/+$/, '') === b
+
+interface Props {
+  /** Called once the settings are saved. */
+  onSaved: (state: SettingsState) => void
+  /** Called with whether there are changes not saved yet. */
+  onDirtyChange: (dirty: boolean) => void
+}
+
+/** How to reach Plex, Radarr, Sonarr and Telegram, and the periods of the
+ *  rules. */
+export function SettingsPage({ onSaved, onDirtyChange }: Props) {
+  const [saved, setSaved] = useState<SettingsState | null>(null)
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const [problems, setProblems] = useState<Problems>({})
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [loads, setLoads] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    fetchSettings(ctrl.signal)
+      .then((state) => {
+        setSaved(state)
+        setDraft(toDraft(state.settings))
+        setProblems(state.problems)
+        setLoadError(null)
+      })
+      .catch((err: Error) => {
+        if (!ctrl.signal.aborted) setLoadError(err.message)
+      })
+    return () => ctrl.abort()
+  }, [loads])
+
+  const dirty = saved !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(toDraft(saved.settings))
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange])
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (ev: BeforeUnloadEvent) => ev.preventDefault()
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
+  if (!saved || !draft) {
+    return loadError ? (
+      <State icon={<CircleAlert size={40} />} title="Couldn't load the settings">
+        <p>{loadError}</p>
+        <div className="state-actions">
+          <button type="button" className="btn" onClick={() => setLoads((n) => n + 1)}>
+            Retry
+          </button>
+        </div>
+      </State>
+    ) : null
+  }
+
+  const forget = (...fields: string[]) =>
+    setProblems((p) => {
+      const rest = { ...p }
+      for (const f of fields) delete rest[f]
+      return rest
+    })
+
+  /** Changes a field of a section of the draft. */
+  const set = <S extends keyof Draft>(section: S, change: Partial<Draft[S]>) => {
+    setDraft((d) => d && { ...d, [section]: { ...d[section], ...change } })
+    forget(...Object.keys(change).map((k) => `${section}.${k}`))
+  }
+
+  /** The props of the text field of a setting. */
+  const field = <S extends keyof Draft>(section: S, key: keyof Draft[S] & string) => ({
+    value: String(draft[section][key]),
+    problem: problems[`${section}.${key}`],
+    onChange: (value: string) => set(section, { [key]: value } as Partial<Draft[S]>),
+  })
+
+  /** The props of the field of a credential. */
+  const secret = <S extends keyof Draft>(section: S, key: keyof Draft[S] & string) => ({
+    ...field(section, key),
+    saved: saved.secrets[`${section}.${key}`] ?? false,
+  })
+
+  const save = async (ev: FormEvent) => {
+    ev.preventDefault()
+    setSaveError(null)
+    const settings = fromDraft(draft)
+    if (!('plex' in settings)) {
+      setProblems((p) => ({ ...p, ...settings }))
+      setSaveError('Some fields are invalid.')
+      return
+    }
+    setSaving(true)
+    try {
+      const state = await saveSettings(settings as Settings)
+      setSaved(state)
+      setDraft(toDraft(state.settings))
+      setProblems(state.problems)
+      onSaved(state)
+    } catch (err) {
+      const e = err as ApiError
+      if (e.problems) {
+        setProblems(e.problems)
+        setSaveError(`${e.message}.`)
+      } else {
+        setSaveError(`Couldn't save: ${e.message}`)
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const discard = () => {
+    setDraft(toDraft(saved.settings))
+    setProblems(saved.problems)
+    setSaveError(null)
+  }
+
+  const origin = window.location.origin
+  const addProblems = (p: Problems) => setProblems((cur) => ({ ...cur, ...p }))
+
+  return (
+    <form className="settings" onSubmit={save} noValidate>
+      {Object.keys(saved.problems).length > 0 && (
+        <div className="notice error" role="status">
+          <span>Arrumarr does nothing until the settings marked below are complete.</span>
+        </div>
+      )}
+
+      <section className="settings-section" aria-labelledby="settings-plex">
+        <h2 id="settings-plex">Plex</h2>
+        <p className="section-hint">
+          Its history tells what the household watched: only plays past Plex's watched threshold count, never items marked
+          watched by hand. The household is the server owner's Plex Home, as plex.tv tells.
+        </p>
+        <div className="fields">
+          <TextField label="Address" type="url" placeholder="http://192.168.1.10:32400" {...field('plex', 'url')} />
+          <SecretField
+            label="Token"
+            hint={
+              saved.secrets['plex.token'] ? undefined : (
+                <>
+                  The server owner's: <code>PlexOnlineToken</code> in the server's <code>Preferences.xml</code>, or the{' '}
+                  <code>X-Plex-Token</code> of an item's “View XML” in Plex Web.
+                </>
+              )
+            }
+            {...secret('plex', 'token')}
+          />
+          <ConnectionTest
+            what={JSON.stringify(draft.plex)}
+            test={async () => {
+              const found = await testPlex(draft.plex)
+              return `${found.name}, Plex ${found.version} · household: ${found.members.join(', ')}`
+            }}
+            onProblems={addProblems}
+          />
+        </div>
+      </section>
+
+      {(['radarr', 'sonarr'] as const).map((name) => (
+        <section key={name} className="settings-section" aria-labelledby={`settings-${name}`}>
+          <h2 id={`settings-${name}`}>{name === 'radarr' ? 'Radarr' : 'Sonarr'}</h2>
+          <p className="section-hint">
+            {name === 'radarr'
+              ? 'It holds the movies, unmonitors those watched, and deletes those you choose, files and all.'
+              : 'It holds the series, unmonitors the episodes watched, and deletes the files of the seasons you choose.'}{' '}
+            The API key is in its Settings → General.
+          </p>
+          <div className="fields">
+            <TextField label="Address" type="url" placeholder={name === 'radarr' ? 'http://192.168.1.10:7878' : 'http://192.168.1.10:8989'} {...field(name, 'url')} />
+            <SecretField label="API key" {...secret(name, 'apiKey')} />
+            <ConnectionTest
+              what={JSON.stringify(draft[name])}
+              test={async () => `${name === 'radarr' ? 'Radarr' : 'Sonarr'} ${(await testService(name, draft[name] as Service)).version}`}
+              onProblems={addProblems}
+            />
+          </div>
+        </section>
+      ))}
+
+      <section className="settings-section" aria-labelledby="settings-rules">
+        <h2 id="settings-rules">Suggestions</h2>
+        <p className="section-hint">
+          A movie, or a season that is over, is suggested once someone in the household watched it whole, and nobody watched
+          any of it for a while.
+        </p>
+        <div className="columns">
+          <DaysField label="Suggest after" hint="Days without plays, by anyone in the household." {...field('rules', 'idleDays')} />
+          <DaysField label="Postpone for" hint="Days a postponed suggestion stays off the list." {...field('rules', 'postponeDays')} />
+        </div>
+      </section>
+
+      <section className="settings-section" aria-labelledby="settings-telegram">
+        <h2 id="settings-telegram">Telegram</h2>
+        <p className="section-hint">
+          It tells of new suggestions, and warns when unmonitoring keeps failing. The messages come from a bot of yours:{' '}
+          <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">
+            @BotFather
+          </a>{' '}
+          creates it and gives its token. Leave the token and chat empty for no messages.
+        </p>
+        <div className="fields">
+          <SecretField label="Bot token" {...secret('telegram', 'token')} />
+          <div className="columns">
+            <TextField label="Chat ID" inputMode="numeric" placeholder="-1001234567890" hint="Numeric. A group's starts with -100." {...field('telegram', 'chatId')} />
+            <TextField label="Topic ID" inputMode="numeric" placeholder="None" hint="For a group with topics, to have them in one." {...field('telegram', 'topicId')} />
+          </div>
+          <TextField
+            label="Address of this page"
+            type="url"
+            placeholder={origin}
+            hint="The messages link to it, so it must work where you read them."
+            action={
+              !sameURL(draft.telegram.pageUrl, origin) && (
+                <button type="button" className="link-btn" onClick={() => set('telegram', { pageUrl: origin })}>
+                  Use {origin}
+                </button>
+              )
+            }
+            {...field('telegram', 'pageUrl')}
+          />
+          <div className="columns">
+            <DaysField label="Tell of suggestions at most every" hint="Days, and only when some are new." {...field('rules', 'notifyIntervalDays')} />
+            <DaysField label="Warn when unmonitoring fails for" hint="Days. The warning is sent once." {...field('rules', 'warnAfterDays')} />
+          </div>
+          <ConnectionTest
+            what={JSON.stringify(draft.telegram)}
+            label="Send a test message"
+            icon={<Send size={14} aria-hidden />}
+            test={async () => {
+              await testTelegram(draft.telegram)
+              return 'Sent: check the chat.'
+            }}
+            onProblems={addProblems}
+          />
+        </div>
+      </section>
+
+      <div className="save-bar">
+        <span className={`save-status${saveError ? ' failed' : ''}`} role="status">
+          {saveError ?? (dirty ? 'Unsaved changes' : '')}
+        </span>
+        <button type="button" className="btn" disabled={!dirty || saving} onClick={discard}>
+          <Undo2 size={16} aria-hidden /> Discard
+        </button>
+        <button type="submit" className="btn primary" disabled={!dirty || saving}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+      </div>
+    </form>
+  )
+}
+
+interface DaysFieldProps {
+  label: string
+  hint: string
+  value: string
+  problem?: string
+  onChange: (value: string) => void
+}
+
+function DaysField({ label, hint, value, problem, onChange }: DaysFieldProps) {
+  return <TextField label={label} inputMode="numeric" className="short" hint={hint} value={value} problem={problem} onChange={onChange} />
+}
+
+interface ConnectionTestProps {
+  /** What is tested: a change makes the last result moot. */
+  what: string
+  /** Tests, and resolves with what to tell. */
+  test: () => Promise<string>
+  onProblems: (p: Problems) => void
+  label?: string
+  icon?: ReactNode
+}
+
+/** A button that tests a connection as typed, and tells how it went. */
+function ConnectionTest({ what, test, onProblems, label = 'Test the connection', icon }: ConnectionTestProps) {
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string; for: string } | null>(null)
+
+  const run = async () => {
+    setTesting(true)
+    setResult(null)
+    try {
+      setResult({ ok: true, text: await test(), for: what })
+    } catch (err) {
+      const e = err as ApiError
+      if (e.problems) onProblems(e.problems)
+      setResult({ ok: false, text: e.problems ? Object.values(e.problems).join(' ') : e.message, for: what })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const shown = result?.for === what ? result : null
+  return (
+    <div className="connection">
+      <button type="button" className="btn small" disabled={testing} onClick={run}>
+        {icon ?? <PlugZap size={14} aria-hidden />} {testing ? 'Testing…' : label}
+      </button>
+      {shown && (
+        <span className={shown.ok ? 'connection-ok' : 'connection-failed'} role="status">
+          {shown.text}
+        </span>
+      )}
+    </div>
+  )
+}

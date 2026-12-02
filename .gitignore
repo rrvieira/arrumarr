@@ -1,0 +1,7 @@
+/arrumarr
+*.db
+*.db-*
+.DS_Store
+.idea/
+docker-compose.yml
+.env

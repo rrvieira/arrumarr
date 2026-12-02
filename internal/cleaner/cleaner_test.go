@@ -1,0 +1,456 @@
+package cleaner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rrvieira/arrumarr/internal/library"
+	"github.com/rrvieira/arrumarr/internal/plex"
+	"github.com/rrvieira/arrumarr/internal/servarr"
+	"github.com/rrvieira/arrumarr/internal/store"
+)
+
+const day = 24 * time.Hour
+
+var (
+	start  = time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	owner  = library.Member{AccountID: 1, Name: "owner"}
+	member = library.Member{AccountID: 2000002, Name: "member"}
+	lasso  = "/media/tv/Ted Lasso (2020)"
+
+	matrix  = library.MovieKey(603)
+	dune    = library.MovieKey(438631)
+	season1 = library.SeasonKey(383203, 1)
+)
+
+// world fakes Plex, Radarr and Sonarr, over the same library.
+type world struct {
+	mu       sync.Mutex
+	plays    []plex.Play
+	movies   []servarr.Movie
+	episodes []servarr.Episode
+	files    []servarr.EpisodeFile
+	playing  []string
+	failing  error
+	calls    []string
+}
+
+func newWorld() *world {
+	w := &world{
+		movies: []servarr.Movie{
+			{ID: 7, TMDBID: 603, Title: "The Matrix", Year: 1999, HasFile: true, Size: 30e9, Monitored: true},
+			{ID: 8, TMDBID: 438631, Title: "Dune", Year: 2021, HasFile: true, Size: 60e9},
+		},
+	}
+	for e := 1; e <= 2; e++ {
+		file := servarr.EpisodeFile{ID: 100 + e, Season: 1, Path: fmt.Sprintf("%s/Season 01/S01E%02d.mkv", lasso, e), Size: 5e9}
+		w.files = append(w.files, file)
+		w.episodes = append(w.episodes, servarr.Episode{ID: 10 + e, Season: 1, Number: e, AiredAt: start.Add(-1000 * day), FileID: file.ID, Monitored: true})
+	}
+	w.play(1, "10", owner, 200)
+	w.play(2, "11", member, 150)
+	w.play(3, "21", owner, 300)
+	w.play(4, "22", owner, 299)
+	return w
+}
+
+func (w *world) play(id int64, rk string, m library.Member, daysAgo int) {
+	w.plays = append(w.plays, plex.Play{HistoryID: id, RatingKey: rk, AccountID: m.AccountID, At: start.Add(-time.Duration(daysAgo) * day)})
+}
+
+func (w *world) record(call string) {
+	w.calls = append(w.calls, call)
+}
+
+func (w *world) History(context.Context, time.Time) ([]plex.Play, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.plays, nil
+}
+
+func (w *world) Library(context.Context) ([]plex.Item, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	items := []plex.Item{
+		{RatingKey: "10", Type: "movie", TMDBID: 603},
+		{RatingKey: "11", Type: "movie", TMDBID: 438631},
+	}
+	for i, f := range w.files {
+		items = append(items, plex.Item{RatingKey: strconv.Itoa(21 + i), Type: "episode", Files: []string{f.Path}})
+	}
+	return items, nil
+}
+
+func (w *world) Playing(context.Context) ([]string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.playing, nil
+}
+
+func (w *world) Movies(context.Context) ([]servarr.Movie, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.movies, nil
+}
+
+func (w *world) DeleteMovie(_ context.Context, id int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.failing != nil {
+		return w.failing
+	}
+	w.record("radarr: delete movie " + strconv.Itoa(id))
+	for i, m := range w.movies {
+		if m.ID == id {
+			w.movies = append(w.movies[:i], w.movies[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+
+func (w *world) Series(context.Context) ([]servarr.Series, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var size int64
+	for _, f := range w.files {
+		size += f.Size
+	}
+	return []servarr.Series{{ID: 99, TVDBID: 383203, Title: "Ted Lasso", Year: 2020, Ended: true, Path: lasso,
+		Seasons: []servarr.SeasonStats{{Number: 1, Files: len(w.files), Size: size}}}}, nil
+}
+
+func (w *world) Episodes(context.Context, int) ([]servarr.Episode, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.episodes, nil
+}
+
+func (w *world) EpisodeFiles(context.Context, int) ([]servarr.EpisodeFile, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.files, nil
+}
+
+func (w *world) Unmonitor(_ context.Context, ids ...int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.record("sonarr: unmonitor episodes " + joinInts(ids))
+	for i := range w.episodes {
+		for _, id := range ids {
+			if w.episodes[i].ID == id {
+				w.episodes[i].Monitored = false
+			}
+		}
+	}
+	return nil
+}
+
+func (w *world) DeleteEpisodeFile(_ context.Context, id int) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.record("sonarr: delete file " + strconv.Itoa(id))
+	for i, f := range w.files {
+		if f.ID == id {
+			w.files = append(w.files[:i], w.files[i+1:]...)
+			break
+		}
+	}
+	for i := range w.episodes {
+		if w.episodes[i].FileID == id {
+			w.episodes[i].FileID = 0
+		}
+	}
+	return nil
+}
+
+func joinInts(ids []int) string {
+	s := make([]string, len(ids))
+	for i, id := range ids {
+		s[i] = strconv.Itoa(id)
+	}
+	return strings.Join(s, ",")
+}
+
+type fakeMembers []library.Member
+
+func (f fakeMembers) Members(context.Context) ([]library.Member, error) { return f, nil }
+
+type fakeNotifier struct {
+	sent []library.Summary
+}
+
+func (f *fakeNotifier) NotifySuggestions(_ context.Context, sum library.Summary) error {
+	f.sent = append(f.sent, sum)
+	return nil
+}
+
+type fixture struct {
+	c     *Cleaner
+	db    *store.Store
+	world *world
+	notes *fakeNotifier
+	now   time.Time
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "arrumarr.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	f := &fixture{db: db, world: newWorld(), notes: &fakeNotifier{}, now: start}
+	f.c = &Cleaner{Store: db, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), now: func() time.Time { return f.now }}
+	f.c.Configure(f.config())
+	return f
+}
+
+func (f *fixture) config() Config {
+	return Config{
+		Plex:           f.world,
+		Radarr:         f.world,
+		Sonarr:         f.world,
+		Members:        fakeMembers{owner, member},
+		Notifier:       f.notes,
+		Rules:          library.Rules{Idle: 90 * day, Postpone: 90 * day},
+		NotifyInterval: 30 * day,
+	}
+}
+
+func (f *fixture) scan(t *testing.T) {
+	t.Helper()
+	if err := f.c.scanAndNotify(context.Background(), f.config()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *fixture) suggested(t *testing.T) []library.Key {
+	t.Helper()
+	list, err := f.c.Suggestions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []library.Key{}
+	for _, s := range list.Suggestions {
+		keys = append(keys, s.Key)
+	}
+	return keys
+}
+
+// drain processes the queue, as Run does.
+func (f *fixture) drain(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	for {
+		d, found, err := f.db.NextQueued(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found {
+			return
+		}
+		f.c.process(ctx, f.config(), d)
+	}
+}
+
+func (f *fixture) queue(t *testing.T) []string {
+	t.Helper()
+	list, err := f.c.Suggestions(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, d := range list.Queue {
+		got = append(got, d.Title+": "+string(d.Status)+" "+d.Error)
+	}
+	return got
+}
+
+func TestNotifications(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	want := library.Summary{Count: 3, New: 3, Size: 100e9, Movies: 2, MoviesSize: 90e9, Seasons: 1, SeasonsSize: 10e9}
+	if len(f.notes.sent) != 1 || f.notes.sent[0] != want {
+		t.Fatalf("notifications = %+v, want %+v, as soon as there are suggestions", f.notes.sent, want)
+	}
+
+	f.now = start.Add(40 * day)
+	f.scan(t)
+	if len(f.notes.sent) != 1 {
+		t.Errorf("notified again with nothing new")
+	}
+
+	// Postponed, it comes back new once the postponement is over.
+	if err := f.c.Postpone(ctx, []library.Key{matrix}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{dune, season1}) {
+		t.Errorf("suggestions once postponed = %v", got)
+	}
+	f.now = start.Add(131 * day)
+	f.scan(t)
+	if len(f.notes.sent) != 2 || f.notes.sent[1].New != 1 {
+		t.Errorf("notifications = %+v, want The Matrix new again", f.notes.sent)
+	}
+
+	// Something new, too soon after the last notification.
+	f.world.mu.Lock()
+	f.world.movies = append(f.world.movies, servarr.Movie{ID: 9, TMDBID: 1, Title: "New", HasFile: true, Size: 1e9})
+	f.world.mu.Unlock()
+	f.now = start.Add(140 * day)
+	f.scan(t)
+	if len(f.notes.sent) != 2 {
+		t.Errorf("notified sooner than the interval")
+	}
+}
+
+func TestDeletions(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Delete(ctx, []library.Key{season1, matrix, season1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{dune}) {
+		t.Errorf("suggestions once queued = %v, want the rest", got)
+	}
+	var nse *NotSuggestedError
+	if err := f.c.Delete(ctx, []library.Key{matrix}); !errors.As(err, &nse) {
+		t.Errorf("queuing again = %v, want not suggested", err)
+	}
+
+	f.drain(t)
+	wantCalls := []string{
+		"sonarr: unmonitor episodes 11,12",
+		"sonarr: delete file 101",
+		"sonarr: delete file 102",
+		"radarr: delete movie 7",
+	}
+	if !reflect.DeepEqual(f.world.calls, wantCalls) {
+		t.Errorf("calls = %q, want %q", f.world.calls, wantCalls)
+	}
+	wantQueue := []string{"Ted Lasso · Season 1: deleted ", "The Matrix (1999): deleted "}
+	if got := f.queue(t); !reflect.DeepEqual(got, wantQueue) {
+		t.Errorf("queue = %q, want %q", got, wantQueue)
+	}
+	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{dune}) {
+		t.Errorf("suggestions once deleted = %v, want the rest", got)
+	}
+	freed, _ := f.db.Freed(ctx)
+	if freed != 40e9 {
+		t.Errorf("freed %d, want 40 GB", freed)
+	}
+
+	// The finished ones leave the queue shown after a day.
+	f.now = start.Add(25 * time.Hour)
+	if got := f.queue(t); len(got) != 0 {
+		t.Errorf("queue a day later = %q, want empty", got)
+	}
+}
+
+func TestDeletionChecks(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Delete(ctx, []library.Key{matrix, dune, season1}); err != nil {
+		t.Fatal(err)
+	}
+	f.world.mu.Lock()
+	f.world.play(5, "10", member, 2) // The Matrix, watched again
+	f.world.playing = []string{"22"} // Ted Lasso, being played
+	f.world.failing = errors.New("radarr: DELETE movie/8: unexpected status 500")
+	f.world.mu.Unlock()
+	// The deletions are checked against a new scan.
+	f.now = start.Add(2 * time.Minute)
+	f.drain(t)
+
+	want := []string{
+		"The Matrix (1999): skipped Watched again on 30 Nov 2026, less than 90 days ago.",
+		"Dune (2021): failed radarr: DELETE movie/8: unexpected status 500",
+		"Ted Lasso · Season 1: skipped Someone was playing it.",
+	}
+	if got := f.queue(t); !reflect.DeepEqual(got, want) {
+		t.Errorf("queue = %q, want %q", got, want)
+	}
+	list, _ := f.c.Suggestions(ctx)
+	if len(list.Suggestions) != 2 || list.Suggestions[0].Key != dune || list.Suggestions[0].Failure == nil {
+		t.Errorf("suggestions = %+v, want Dune back with its failure, and Ted Lasso", list.Suggestions)
+	}
+	if len(f.world.calls) > 0 {
+		t.Errorf("calls = %q, want nothing deleted", f.world.calls)
+	}
+}
+
+func TestUnqueue(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Delete(ctx, []library.Key{matrix, dune}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := f.c.Suggestions(ctx)
+	if err := f.c.Unqueue(ctx, list.Queue[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if started, _ := f.db.StartDeletion(ctx, list.Queue[0].ID); !started {
+		t.Fatal("couldn't start")
+	}
+	if err := f.c.Unqueue(ctx, list.Queue[0].ID); !errors.Is(err, ErrNotQueued) {
+		t.Errorf("removing a deletion under way = %v, want ErrNotQueued", err)
+	}
+	if err := f.c.Unqueue(ctx, 99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("removing no deletion = %v, want ErrNotFound", err)
+	}
+	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{dune, season1}) {
+		t.Errorf("suggestions = %v, want Dune back", got)
+	}
+}
+
+func TestKeep(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Keep(ctx, season1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Postpone(ctx, []library.Key{dune}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{matrix}) {
+		t.Errorf("suggestions = %v", got)
+	}
+	ds, err := f.c.Decisions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds.Kept) != 1 || ds.Kept[0].Key != library.SeriesKey(383203) || ds.Kept[0].Title != "Ted Lasso" {
+		t.Errorf("kept = %+v, want the series", ds.Kept)
+	}
+	if len(ds.Postponed) != 1 || !ds.Postponed[0].Until.Equal(start.Add(90*day)) {
+		t.Errorf("postponed = %+v", ds.Postponed)
+	}
+	if err := f.c.Unkeep(ctx, library.SeriesKey(383203)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Unpostpone(ctx, dune); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Unpostpone(ctx, dune); !errors.Is(err, ErrNotFound) {
+		t.Errorf("undoing twice = %v, want ErrNotFound", err)
+	}
+	if got := f.suggested(t); len(got) != 3 {
+		t.Errorf("suggestions once undone = %v", got)
+	}
+}

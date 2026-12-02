@@ -1,0 +1,82 @@
+// Package servarr talks to Radarr and Sonarr, which hold the movie and TV
+// show libraries: what is in them, and the only place where Arrumarr
+// changes anything, unmonitoring and deleting.
+package servarr
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/rrvieira/arrumarr/internal/httpjson"
+)
+
+// Config tells how to reach a Radarr or Sonarr instance.
+type Config struct {
+	URL    string
+	APIKey string
+}
+
+// client holds the API plumbing shared by Radarr and Sonarr, whose v3 APIs
+// are largely the same.
+type client struct {
+	name    string
+	baseURL string
+	apiKey  string
+	http    *http.Client
+}
+
+func newClient(name string, cfg Config, hc *http.Client) client {
+	return client{
+		name:    name,
+		baseURL: strings.TrimRight(cfg.URL, "/"),
+		apiKey:  cfg.APIKey,
+		http:    hc,
+	}
+}
+
+func (c *client) get(ctx context.Context, path string, query url.Values, out any) error {
+	return c.do(ctx, http.MethodGet, path, query, nil, out)
+}
+
+func (c *client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+	req, err := httpjson.NewRequest(ctx, method, c.baseURL+"/api/v3/"+path, query, body)
+	if err != nil {
+		return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
+	}
+	req.Header.Set("X-Api-Key", c.apiKey)
+	if err := httpjson.Do(c.http, req, out); err != nil {
+		return fmt.Errorf("%s: %s %s: %w", c.name, method, path, err)
+	}
+	return nil
+}
+
+// version returns the version of the instance, which tells that it can be
+// reached with the API key.
+func (c *client) version(ctx context.Context) (string, error) {
+	var status struct {
+		Version string `json:"version"`
+	}
+	if err := c.get(ctx, "system/status", nil, &status); err != nil {
+		return "", err
+	}
+	return status.Version, nil
+}
+
+type image struct {
+	CoverType string `json:"coverType"`
+	RemoteURL string `json:"remoteUrl"`
+}
+
+// posterURL returns the URL of the first poster among images, or "" if there
+// is none.
+func posterURL(images []image) string {
+	for _, img := range images {
+		if img.CoverType == "poster" {
+			return img.RemoteURL
+		}
+	}
+	return ""
+}
