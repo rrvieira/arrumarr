@@ -50,11 +50,11 @@ func TestQueue(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
 	a, b := library.MovieKey(1), library.SeasonKey(2, 1)
-	if err := s.Enqueue(ctx, []library.Deletion{deletion(a), deletion(b)}, nil); err != nil {
+	if err := s.Enqueue(ctx, []library.Deletion{deletion(a), deletion(b)}); err != nil {
 		t.Fatal(err)
 	}
 	// Queued already.
-	if err := s.Enqueue(ctx, []library.Deletion{deletion(a)}, nil); err != nil {
+	if err := s.Enqueue(ctx, []library.Deletion{deletion(a)}); err != nil {
 		t.Fatal(err)
 	}
 	d, found, _ := s.NextQueued(ctx)
@@ -84,7 +84,7 @@ func TestQueue(t *testing.T) {
 		t.Errorf("failures = %v", failures)
 	}
 	// Queued again and deleted: no failure is left.
-	if err := s.Enqueue(ctx, []library.Deletion{deletion(a)}, nil); err != nil {
+	if err := s.Enqueue(ctx, []library.Deletion{deletion(a)}); err != nil {
 		t.Fatal(err)
 	}
 	ds, _ := s.Deletions(ctx, at.Add(-time.Hour))
@@ -167,27 +167,5 @@ func TestPlexClientID(t *testing.T) {
 	}
 	if again, _ := s.PlexClientID(ctx); again != id {
 		t.Errorf("client ID changed: %q, then %q", id, again)
-	}
-}
-
-func TestRemoveSeries(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	s4, s5, other := library.SeasonKey(9, 4), library.SeasonKey(9, 5), library.SeasonKey(19, 1)
-	if err := s.Enqueue(ctx, []library.Deletion{deletion(s4), deletion(other)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// Queuing the last season, to remove the series once empty, marks the
-	// season queued before too, and only it.
-	if err := s.Enqueue(ctx, []library.Deletion{deletion(s5)}, []library.Key{library.SeriesKey(9)}); err != nil {
-		t.Fatal(err)
-	}
-	ds, _ := s.Deletions(ctx, at)
-	got := map[library.Key]bool{}
-	for _, d := range ds {
-		got[d.Key] = d.RemoveSeries
-	}
-	if want := map[library.Key]bool{s4: true, s5: true, other: false}; !reflect.DeepEqual(got, want) {
-		t.Errorf("remove series = %v, want %v", got, want)
 	}
 }

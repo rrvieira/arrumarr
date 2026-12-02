@@ -86,6 +86,9 @@ func TestEndToEnd(t *testing.T) {
 			t.Errorf("members = %v", st["members"])
 		}
 		list := app.get(t, "/api/suggestions")
+		if want := []any{map[string]any{"key": "series:1", "title": "Dave", "year": 2020.0, "posterUrl": "", "seasons": 1.0}}; !reflect.DeepEqual(list["emptySeries"], want) {
+			t.Errorf("empty series = %v, want %v", list["emptySeries"], want)
+		}
 		got := keysOf(list["suggestions"])
 		if want := []string{"movie:438631", "movie:603", "season:383203:1"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("suggestions = %v, want %v", got, want)
@@ -129,13 +132,14 @@ TV: 1 season, 10 GB
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		app.request(t, http.MethodPost, "/api/suggestions/delete", map[string]any{"keys": []string{"season:383203:1", "movie:438631"}}, http.StatusOK)
+		app.request(t, http.MethodPost, "/api/suggestions/delete", map[string]any{"keys": []string{"season:383203:1", "movie:438631", "series:1"}}, http.StatusOK)
+		app.request(t, http.MethodPost, "/api/suggestions/delete", map[string]any{"keys": []string{"series:383203"}}, http.StatusConflict)
 		app.request(t, http.MethodPost, "/api/suggestions/delete", map[string]any{"keys": []string{"movie:27205"}}, http.StatusConflict)
 		app.request(t, http.MethodPost, "/api/suggestions/delete", map[string]any{"keys": []string{"episode:1"}}, http.StatusBadRequest)
 		waitForChanges(t, fake, []string{
 			"radarr: unmonitor Inception", "sonarr: unmonitor S02E02",
 			"sonarr: unmonitor S01E01 S01E02", "sonarr: delete S01E01", "sonarr: delete S01E02",
-			"radarr: delete Dune",
+			"radarr: delete Dune", "sonarr: remove Dave",
 		})
 		list := app.get(t, "/api/suggestions")
 		if got := keysOf(list["suggestions"]); !reflect.DeepEqual(got, []string{"movie:603"}) {
@@ -146,7 +150,7 @@ TV: 1 season, 10 GB
 			d := d.(map[string]any)
 			queue = append(queue, fmt.Sprint(d["title"], ": ", d["status"]))
 		}
-		if want := []string{"Ted Lasso · Season 1: deleted", "Dune (2002): deleted"}; !reflect.DeepEqual(queue, want) {
+		if want := []string{"Ted Lasso · Season 1: deleted", "Dune (2002): deleted", "Dave (2020): deleted"}; !reflect.DeepEqual(queue, want) {
 			t.Errorf("queue = %q, want %q", queue, want)
 		}
 		if freed := app.get(t, "/api/history?kind=delete")["freed"]; freed != 70e9 {

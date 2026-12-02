@@ -31,7 +31,8 @@ func (s DeletionStatus) Active() bool {
 	return s == StatusQueued || s == StatusDeleting
 }
 
-// Deletion is an item the owner chose to delete, in the queue of deletions.
+// Deletion is an item the owner chose to delete, or an empty series to
+// remove from Sonarr, in the queue of deletions.
 type Deletion struct {
 	ID    int64
 	Key   Key
@@ -40,9 +41,6 @@ type Deletion struct {
 	// Size is what deleting it frees, as last seen.
 	Size   int64
 	Status DeletionStatus
-	// RemoveSeries tells, for a season, to remove its series from Sonarr
-	// too, if it ended and nothing of it is left on disk once deleted.
-	RemoveSeries bool
 	// Error tells why it was skipped, or failed.
 	Error      string
 	QueuedAt   time.Time

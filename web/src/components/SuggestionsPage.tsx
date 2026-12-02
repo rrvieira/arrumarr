@@ -1,9 +1,10 @@
 import { Broom, Clock, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { ApiError, deleteItems, keep, postpone, unqueue, type List, type Suggestion } from '../api'
+import { ApiError, deleteItems, keep, postpone, unqueue, type EmptySeries, type List, type Suggestion } from '../api'
 import type { Notice } from '../notice'
 import { formatSize, itemName, plural } from '../format'
 import { DeleteDialog } from './DeleteDialog'
+import { EmptySeriesPanel } from './EmptySeriesPanel'
 import { QueuePanel } from './QueuePanel'
 import { State } from './State'
 import { SuggestionCard } from './SuggestionCard'
@@ -26,8 +27,10 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
   const [filter, setFilter] = useState<Filter>('all')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
-  // The suggestions whose deletion is being confirmed.
+  // The suggestions whose deletion is being confirmed, or the empty series
+  // whose removal is.
   const [confirming, setConfirming] = useState<Suggestion[] | null>(null)
+  const [removing, setRemoving] = useState<EmptySeries[] | null>(null)
 
   const shown = list.suggestions.filter((s) => filter === 'all' || s.kind === filter)
   // Those gone from the list since they were selected don't count.
@@ -49,13 +52,18 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
     }
   }
 
-  const remove = (ss: Suggestion[], removeSeries: string[]) => {
+  const what = (names: string[], word: string) => (names.length === 1 ? `“${names[0]}”` : plural(names.length, word))
+
+  const remove = (ss: Suggestion[]) => {
     setConfirming(null)
-    const what = ss.length === 1 ? `“${itemName(ss[0])}”` : plural(ss.length, 'item')
-    void act(
-      () => deleteItems(ss.map((s) => s.key), removeSeries),
-      ss.length === 1 ? `${what} is queued for deletion.` : `${what} are queued for deletion.`,
-    )
+    const w = what(ss.map(itemName), 'item')
+    void act(() => deleteItems(ss.map((s) => s.key)), ss.length === 1 ? `${w} is queued for deletion.` : `${w} are queued for deletion.`)
+  }
+
+  const removeSeries = (es: EmptySeries[]) => {
+    setRemoving(null)
+    const w = what(es.map((e) => e.title), 'series')
+    void act(() => deleteItems(es.map((e) => e.key)), `${w} queued for removal from Sonarr.`)
   }
 
   const putOff = (ss: Suggestion[]) => {
@@ -133,14 +141,35 @@ export function SuggestionsPage({ list, onList, onNotice, onReload }: Props) {
         </>
       )}
 
+      {(filter === 'all' || filter === 'season') && (
+        <EmptySeriesPanel series={list.emptySeries} disabled={busy} onRemove={setRemoving} />
+      )}
+
       {confirming && (
         <DeleteDialog
-          items={confirming}
-          series={list.series}
-          queue={list.queue}
+          title={confirming.length === 1 ? `Delete “${itemName(confirming[0])}”?` : `Delete ${plural(confirming.length, 'item')}?`}
+          action="Delete"
           onCancel={() => setConfirming(null)}
-          onConfirm={(removeSeries) => remove(confirming, removeSeries)}
-        />
+          onConfirm={() => remove(confirming)}
+        >
+          {[confirming.some((s) => s.kind === 'movie') && 'Radarr', confirming.some((s) => s.kind === 'season') && 'Sonarr']
+            .filter(Boolean)
+            .join(' and ')}{' '}
+          delete{confirming.some((s) => s.kind === 'movie') !== confirming.some((s) => s.kind === 'season') ? 's' : ''} the
+          files, {formatSize(total(confirming))}, for good, one item at a time.
+        </DeleteDialog>
+      )}
+
+      {removing && (
+        <DeleteDialog
+          title={removing.length === 1 ? `Remove “${removing[0].title}” from Sonarr?` : `Remove ${plural(removing.length, 'series', 'series')} from Sonarr?`}
+          action="Remove"
+          onCancel={() => setRemoving(null)}
+          onConfirm={() => removeSeries(removing)}
+        >
+          Sonarr removes {removing.length === 1 ? 'it, with its folder' : 'them, with their folders'}: there is nothing on
+          disk. {removing.length === 1 ? 'It' : 'They'} can be added again later.
+        </DeleteDialog>
       )}
 
       {chosen.length > 0 && (

@@ -102,7 +102,7 @@ function ActionRow({ action: a }: { action: Action }) {
           {!deleted
             ? `Unmonitored, watched by ${a.member}`
             : a.key.startsWith('series:')
-              ? 'Removed the series from Sonarr, once nothing of it was left'
+              ? 'Removed from Sonarr: it had ended, with nothing on disk or monitored'
               : `Deleted, freeing ${formatSize(a.size ?? 0)}`}{' '}
           · {formatWhen(a.at)}
         </span>

@@ -86,12 +86,17 @@ func TestScan(t *testing.T) {
 				{Number: 0, Files: 1, Size: 1e9}, {Number: 1, Files: 2, Size: 8e9},
 			}},
 			{ID: 100, TVDBID: 1, Title: "Nothing on disk", Seasons: []servarr.SeasonStats{{Number: 1}}},
+			{ID: 101, TVDBID: 2, Title: "Dave", Year: 2020, Ended: true, Seasons: []servarr.SeasonStats{{Number: 0}, {Number: 1}, {Number: 2}}},
+			{ID: 102, TVDBID: 3, Title: "Just added", Ended: true, Seasons: []servarr.SeasonStats{{Number: 1}}},
 		},
-		episodes: map[int][]servarr.Episode{99: {
-			{ID: 2, Season: 1, Number: 2, AiredAt: at(400), FileID: 12},
-			{ID: 1, Season: 1, Number: 1, AiredAt: at(401), FileID: 11},
-			{ID: 3, Season: 0, Number: 1, AiredAt: at(402), FileID: 13},
-		}},
+		episodes: map[int][]servarr.Episode{
+			101: {{ID: 50, Season: 1, Number: 1}},
+			102: {{ID: 60, Season: 1, Number: 1, Monitored: true}},
+			99: {
+				{ID: 2, Season: 1, Number: 2, AiredAt: at(400), FileID: 12},
+				{ID: 1, Season: 1, Number: 1, AiredAt: at(401), FileID: 11},
+				{ID: 3, Season: 0, Number: 1, AiredAt: at(402), FileID: 13},
+			}},
 		files: map[int][]servarr.EpisodeFile{99: {
 			{ID: 11, Season: 1, Path: episode(1, 1)},
 			{ID: 12, Season: 1, Path: lasso + "/Season 01/Ted Lasso - S01E02.mkv"},
@@ -105,6 +110,12 @@ func TestScan(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sonarr.asked, []int{99}) {
 		t.Errorf("Sonarr was asked for the files of %v, want only the series with files", sonarr.asked)
+	}
+	// Ended, with no file and no episode monitored; not the one just added,
+	// whose episodes Sonarr looks for, nor the one still running.
+	wantEmpty := []library.EmptySeries{{SonarrID: 101, TVDBID: 2, Title: "Dave", Year: 2020, Seasons: 2}}
+	if !reflect.DeepEqual(snap.Empty, wantEmpty) {
+		t.Errorf("empty series = %+v, want %+v", snap.Empty, wantEmpty)
 	}
 	if got := snap.Movies[0].Plays; !reflect.DeepEqual(got, []library.Play{{AccountID: owner.AccountID, At: at(200)}}) {
 		t.Errorf("plays of the movie = %v, want the owner's only", got)

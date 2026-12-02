@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/rrvieira/arrumarr/internal/library"
-	"github.com/rrvieira/arrumarr/internal/servarr"
 )
 
 // retryQueue is how soon the queue is looked at again after failing to.
@@ -68,24 +67,12 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 	case library.StatusDeleted:
 		d.Size = o.size
 		actions = append(actions, library.Action{Kind: library.Deleted, Key: d.Key, Title: d.Title, Size: o.size, At: now})
-		if o.series != "" {
-			actions = append(actions, library.Action{Kind: library.Deleted, Key: d.Key.SeriesKey(), Title: o.series, At: now})
-		}
 		c.mu.Lock()
 		if c.snapshot != nil {
 			c.snapshot = c.snapshot.Without(d.Key)
-			if o.series != "" {
-				c.snapshot = c.snapshot.Without(d.Key.SeriesKey())
-			}
 		}
 		c.mu.Unlock()
 		c.Logger.Info("deleted", "item", d.Title, "size", o.size)
-		if o.series != "" {
-			c.Logger.Info("removed its series from Sonarr", "series", o.series)
-		}
-		if o.problem != "" {
-			c.Logger.Error("removing its series from Sonarr", "item", d.Title, "error", o.problem)
-		}
 	case library.StatusSkipped:
 		c.Logger.Info("not deleted", "item", d.Title, "reason", o.problem)
 	default:
@@ -99,86 +86,74 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 // outcome is how a deletion went.
 type outcome struct {
 	status library.DeletionStatus
-	// problem tells why it wasn't deleted, or, once deleted, why its series
-	// couldn't be removed.
+	// problem tells why it wasn't deleted.
 	problem string
 	// size is what was freed.
 	size int64
-	// series is the title of the series removed from Sonarr, if it was.
-	series string
 }
 
-// deleteItem deletes the item of d, once it checked that it still is to be: it
-// still meets the conditions of a suggestion, and nobody is playing it. For a
-// season to remove its series, it then removes the series, if it ended and
-// nothing of it is left on disk. c.scanning must be held.
+// deleteItem deletes the item of d, or removes the empty series of d from
+// Sonarr, once it checked that it still is to be. c.scanning must be held.
 func (c *Cleaner) deleteItem(ctx context.Context, cfg Config, d library.Deletion) outcome {
-	status, problem, size, it := c.deleteChecked(ctx, cfg, d)
-	o := outcome{status: status, problem: problem, size: size}
-	if status != library.StatusDeleted || !d.RemoveSeries || it.Kind != library.Season {
-		return o
-	}
-	removed, err := removeIfEmpty(ctx, cfg.Sonarr, it.SonarrID)
-	switch {
-	case err != nil:
-		o.problem = "Deleted, but its series couldn't be removed from Sonarr: " + err.Error()
-	case removed:
-		o.series = it.Title
-	}
-	return o
-}
-
-// removeIfEmpty removes the series with the given ID from Sonarr if it ended
-// and has no files left, specials included, as Sonarr tells now. It reports
-// whether it did.
-func removeIfEmpty(ctx context.Context, sonarr Sonarr, id int) (bool, error) {
-	files, err := sonarr.EpisodeFiles(ctx, id)
-	if err != nil || len(files) > 0 {
-		return false, err
-	}
-	shows, err := sonarr.Series(ctx)
+	snap, err := c.fresh(ctx, cfg)
 	if err != nil {
-		return false, err
+		return outcome{status: library.StatusFailed, problem: "Couldn't check that it still is to be deleted: " + err.Error()}
 	}
-	i := slices.IndexFunc(shows, func(sr servarr.Series) bool { return sr.ID == id })
-	if i < 0 || !shows[i].Ended {
-		return false, nil
+	if d.Kind == library.Series {
+		return c.removeSeries(ctx, cfg, snap, d)
 	}
-	return true, sonarr.DeleteSeries(ctx, id)
+	status, problem, size := c.deleteChecked(ctx, cfg, snap, d)
+	return outcome{status: status, problem: problem, size: size}
 }
 
-// deleteChecked deletes the item of d, once it checked that it still is to
-// be. It returns how that went, why if it wasn't deleted, what was freed,
-// and the item.
-func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, d library.Deletion) (library.DeletionStatus, string, int64, library.Item) {
-	snap := c.current()
-	if snap == nil || c.clock().Sub(snap.At) > fresh {
-		var err error
-		if snap, err = c.scanLocked(ctx, cfg); err != nil {
-			return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0, library.Item{}
-		}
+// fresh returns a snapshot under a minute old, scanning if need be.
+// c.scanning must be held.
+func (c *Cleaner) fresh(ctx context.Context, cfg Config) (*library.Snapshot, error) {
+	if snap := c.current(); snap != nil && c.clock().Sub(snap.At) <= fresh {
+		return snap, nil
 	}
+	return c.scanLocked(ctx, cfg)
+}
+
+// removeSeries removes the series of d from Sonarr, with its folder, if it
+// still is empty.
+func (c *Cleaner) removeSeries(ctx context.Context, cfg Config, snap *library.Snapshot, d library.Deletion) outcome {
+	i := slices.IndexFunc(snap.Empty, func(e library.EmptySeries) bool { return e.Key() == d.Key })
+	if i < 0 {
+		return outcome{status: library.StatusSkipped, problem: "It isn't empty anymore, or no longer in Sonarr: it has files, or episodes monitored."}
+	}
+	if err := cfg.Sonarr.DeleteSeries(ctx, snap.Empty[i].SonarrID); err != nil {
+		return outcome{status: library.StatusFailed, problem: err.Error()}
+	}
+	return outcome{status: library.StatusDeleted}
+}
+
+// deleteChecked deletes the item of d, once it checked against snap that it
+// still is to be: it still meets the conditions of a suggestion, and nobody
+// is playing it. It returns how that went, why if it wasn't deleted, and
+// what was freed.
+func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, snap *library.Snapshot, d library.Deletion) (library.DeletionStatus, string, int64) {
 	now := c.clock()
 	it, found := snap.Item(d.Key, now)
 	if !found {
-		return library.StatusSkipped, "It is no longer in Radarr or Sonarr.", 0, library.Item{}
+		return library.StatusSkipped, "It is no longer in Radarr or Sonarr.", 0
 	}
 	decisions, err := c.Store.Decisions(ctx)
 	if err != nil {
-		return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0, library.Item{}
+		return library.StatusFailed, "Couldn't check that it still is to be deleted: " + err.Error(), 0
 	}
 	delete(decisions.Queued, d.Key)
 	if s, reason := library.Evaluate(it, decisions, cfg.Rules, now); reason != "" {
-		return library.StatusSkipped, explain(reason, s, cfg.Rules), 0, library.Item{}
+		return library.StatusSkipped, explain(reason, s, cfg.Rules), 0
 	}
 
 	playing, err := cfg.Plex.Playing(ctx)
 	if err != nil {
-		return library.StatusFailed, "Couldn't check that nobody is playing it: " + err.Error(), 0, library.Item{}
+		return library.StatusFailed, "Couldn't check that nobody is playing it: " + err.Error(), 0
 	}
 	for _, rk := range playing {
 		if snap.RatingKeys[rk] == d.Key {
-			return library.StatusSkipped, "Someone was playing it.", 0, library.Item{}
+			return library.StatusSkipped, "Someone was playing it.", 0
 		}
 	}
 
@@ -189,9 +164,9 @@ func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, d library.Delet
 		err = deleteSeason(ctx, cfg.Sonarr, it)
 	}
 	if err != nil {
-		return library.StatusFailed, err.Error(), 0, library.Item{}
+		return library.StatusFailed, err.Error(), 0
 	}
-	return library.StatusDeleted, "", it.Size, it
+	return library.StatusDeleted, "", it.Size
 }
 
 // deleteSeason unmonitors the episodes of the season, so that Sonarr doesn't

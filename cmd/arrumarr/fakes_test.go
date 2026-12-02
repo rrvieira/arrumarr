@@ -38,6 +38,9 @@ type fakeServices struct {
 	episodes []fakeEpisode
 	playing  []string
 	messages []string
+	// daveRemoved is true once Dave, an ended series with nothing on disk
+	// nor monitored, is removed from Sonarr.
+	daveRemoved bool
 	// clientID is the X-Plex-Client-Identifier every request to Plex and
 	// plex.tv must carry, and pinApproved whether the owner let the PIN
 	// sign in.
@@ -158,6 +161,7 @@ func newFakeServices(t *testing.T) *fakeServices {
 	f.mux.HandleFunc("GET sonarr.test/api/v3/episodefile", f.arr(sonarrKey, f.sonarrFiles))
 	f.mux.HandleFunc("PUT sonarr.test/api/v3/episode/monitor", f.arr(sonarrKey, f.sonarrMonitor))
 	f.mux.HandleFunc("DELETE sonarr.test/api/v3/episodefile/{id}", f.arr(sonarrKey, f.sonarrDeleteFile))
+	f.mux.HandleFunc("DELETE sonarr.test/api/v3/series/{id}", f.arr(sonarrKey, f.sonarrDeleteSeries))
 
 	f.mux.HandleFunc("POST api.telegram.org/{bot}/sendMessage", f.telegram)
 	return f
@@ -404,15 +408,40 @@ func (f *fakeServices) sonarrSeries(w http.ResponseWriter, r *http.Request) {
 	for _, n := range []int{0, 1, 2} {
 		seasons = append(seasons, map[string]any{"seasonNumber": n, "statistics": map[string]any{"episodeFileCount": stats[n][0], "sizeOnDisk": stats[n][1]}})
 	}
-	writeJSON(w, []any{map[string]any{
+	shows := []any{map[string]any{
 		"id": 99, "tvdbId": 383203, "title": "Ted Lasso", "year": 2020, "status": "ended", "ended": true,
 		"path": lasso, "seasons": seasons,
 		"images": []any{map[string]any{"coverType": "poster", "remoteUrl": "https://artworks.thetvdb.com/lasso.jpg"}},
-	}})
+	}}
+	if !f.daveRemoved {
+		shows = append(shows, map[string]any{
+			"id": 98, "tvdbId": 1, "title": "Dave", "year": 2020, "status": "ended", "ended": true, "path": "/media/tv/Dave",
+			"seasons": []any{map[string]any{"seasonNumber": 1, "statistics": map[string]any{"episodeFileCount": 0, "sizeOnDisk": 0}}},
+		})
+	}
+	writeJSON(w, shows)
+}
+
+func (f *fakeServices) sonarrDeleteSeries(w http.ResponseWriter, r *http.Request) {
+	if q := r.URL.Query(); q.Get("deleteFiles") != "true" || q.Get("addImportListExclusion") != "false" {
+		f.t.Errorf("series removed with %s, want its folder and no exclusion", r.URL.RawQuery)
+	}
+	if r.PathValue("id") != "98" || f.daveRemoved {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	f.daveRemoved = true
+	f.calls = append(f.calls, "sonarr: remove Dave")
+	w.WriteHeader(http.StatusOK)
 }
 
 func (f *fakeServices) sonarrEpisodes(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("seriesId") != "99" {
+	switch r.URL.Query().Get("seriesId") {
+	case "99":
+	case "98":
+		writeJSON(w, []any{map[string]any{"id": 500, "seasonNumber": 1, "episodeNumber": 1, "hasFile": false, "monitored": false}})
+		return
+	default:
 		writeJSON(w, []any{})
 		return
 	}

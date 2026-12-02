@@ -81,8 +81,9 @@ var migrations = [][]string{
 		`CREATE INDEX actions_kind ON actions (kind, id)`,
 	},
 	{
-		// 1 to remove a season's series from Sonarr once nothing of it is
-		// left on disk.
+		// Only 1.3 used it, to remove a season's series from Sonarr once
+		// nothing of it was left; unused since, but kept, since migrations
+		// never change once released.
 		`ALTER TABLE deletions ADD COLUMN remove_series INTEGER NOT NULL DEFAULT 0`,
 	},
 }
@@ -363,10 +364,8 @@ func (s *Store) Unpostpone(ctx context.Context, key library.Key) (bool, error) {
 }
 
 // Enqueue queues the deletions, in order, but those of items queued or
-// being deleted already. The seasons of the series in removeSeries, those
-// queued already included, are to remove their series from Sonarr once
-// nothing of it is left on disk.
-func (s *Store) Enqueue(ctx context.Context, ds []library.Deletion, removeSeries []library.Key) error {
+// being deleted already.
+func (s *Store) Enqueue(ctx context.Context, ds []library.Deletion) error {
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		for _, d := range ds {
 			var n int
@@ -378,15 +377,8 @@ func (s *Store) Enqueue(ctx context.Context, ds []library.Deletion, removeSeries
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO deletions (key, kind, title, size, status, remove_series, queued_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				d.Key, d.Kind, d.Title, d.Size, library.StatusQueued, d.RemoveSeries, d.QueuedAt.UTC()); err != nil {
-				return err
-			}
-		}
-		for _, series := range removeSeries {
-			prefix := fmt.Sprintf("%s:%d:", library.Season, series.TVDBID())
-			if _, err := tx.ExecContext(ctx, `UPDATE deletions SET remove_series = 1 WHERE status IN (?, ?) AND substr(key, 1, ?) = ?`,
-				library.StatusQueued, library.StatusDeleting, len(prefix), prefix); err != nil {
+				`INSERT INTO deletions (key, kind, title, size, status, queued_at) VALUES (?, ?, ?, ?, ?, ?)`,
+				d.Key, d.Kind, d.Title, d.Size, library.StatusQueued, d.QueuedAt.UTC()); err != nil {
 				return err
 			}
 		}
@@ -660,7 +652,7 @@ ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.u
 	return nil
 }
 
-const deletionColumns = `id, key, kind, title, size, status, remove_series, error, queued_at, started_at, finished_at`
+const deletionColumns = `id, key, kind, title, size, status, error, queued_at, started_at, finished_at`
 
 // scanDeletion reads the deletionColumns of a row.
 func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error) {
@@ -669,7 +661,7 @@ func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error)
 		key, kind, status string
 		started, finished sql.NullTime
 	)
-	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.RemoveSeries, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
+	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
 		return library.Deletion{}, err
 	}
 	d.Key, d.Kind, d.Status = library.Key(key), library.Kind(kind), library.DeletionStatus(status)

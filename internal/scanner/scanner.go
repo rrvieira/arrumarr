@@ -68,6 +68,7 @@ func Scan(ctx context.Context, src Sources, now time.Time) (*library.Snapshot, e
 		items   []plex.Item
 		movies  []servarr.Movie
 		shows   []show
+		empty   []library.EmptySeries
 	)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) {
@@ -87,39 +88,72 @@ func Scan(ctx context.Context, src Sources, now time.Time) (*library.Snapshot, e
 		return err
 	})
 	g.Go(func() (err error) {
-		shows, err = readShows(gctx, src.Sonarr)
+		shows, empty, err = readShows(gctx, src.Sonarr)
 		return err
 	})
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	return build(now, members, plays, items, movies, shows), nil
+	snap := build(now, members, plays, items, movies, shows)
+	snap.Empty = empty
+	return snap, nil
 }
 
-// readShows reads the series that have files, with their episodes and files.
-// The others can't be suggested.
-func readShows(ctx context.Context, sonarr Sonarr) ([]show, error) {
+// readShows reads the series that have files, with their episodes and files:
+// the others have nothing to suggest. Of the others, those that ended are
+// empty unless an episode is monitored.
+func readShows(ctx context.Context, sonarr Sonarr) ([]show, []library.EmptySeries, error) {
 	all, err := sonarr.Series(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	all = slices.DeleteFunc(all, func(sr servarr.Series) bool {
-		return !slices.ContainsFunc(sr.Seasons, func(s servarr.SeasonStats) bool { return s.Files > 0 })
-	})
-	shows := make([]show, len(all))
-	g, ctx := errgroup.WithContext(ctx)
+	var withFiles, ended []servarr.Series
+	for _, sr := range all {
+		switch {
+		case slices.ContainsFunc(sr.Seasons, func(s servarr.SeasonStats) bool { return s.Files > 0 }):
+			withFiles = append(withFiles, sr)
+		case sr.Ended:
+			ended = append(ended, sr)
+		}
+	}
+	shows := make([]show, len(withFiles))
+	monitored := make([]bool, len(ended))
+	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(concurrency)
-	for i, sr := range all {
+	for i, sr := range withFiles {
 		g.Go(func() (err error) {
 			shows[i].series = sr
-			if shows[i].episodes, err = sonarr.Episodes(ctx, sr.ID); err != nil {
+			if shows[i].episodes, err = sonarr.Episodes(gctx, sr.ID); err != nil {
 				return err
 			}
-			shows[i].files, err = sonarr.EpisodeFiles(ctx, sr.ID)
+			shows[i].files, err = sonarr.EpisodeFiles(gctx, sr.ID)
 			return err
 		})
 	}
-	return shows, g.Wait()
+	for i, sr := range ended {
+		g.Go(func() error {
+			episodes, err := sonarr.Episodes(gctx, sr.ID)
+			monitored[i] = slices.ContainsFunc(episodes, func(e servarr.Episode) bool { return e.Monitored })
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	var empty []library.EmptySeries
+	for i, sr := range ended {
+		if monitored[i] {
+			continue
+		}
+		e := library.EmptySeries{SonarrID: sr.ID, TVDBID: sr.TVDBID, Title: sr.Title, Year: sr.Year, PosterURL: sr.PosterURL}
+		for _, season := range sr.Seasons {
+			if season.Number > 0 {
+				e.Seasons++
+			}
+		}
+		empty = append(empty, e)
+	}
+	return shows, empty, nil
 }
 
 // episodeRef locates an episode in a snapshot.
@@ -158,8 +192,6 @@ func build(now time.Time, members []library.Member, plays []plex.Play, items []p
 		for _, stats := range sh.series.Seasons {
 			if stats.Number > 0 {
 				info.Seasons = append(info.Seasons, library.SeasonInfo{Number: stats.Number, Size: stats.Size})
-			} else {
-				info.SpecialFiles += stats.Files
 			}
 		}
 		slices.SortFunc(info.Seasons, func(a, b library.SeasonInfo) int { return cmp.Compare(a.Number, b.Number) })

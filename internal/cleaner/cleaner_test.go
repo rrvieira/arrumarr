@@ -43,6 +43,9 @@ type world struct {
 	playing  []string
 	failing  error
 	calls    []string
+	// daveMonitored is true once the episodes of Dave, empty, are
+	// monitored again.
+	daveMonitored bool
 }
 
 func newWorld() *world {
@@ -132,13 +135,20 @@ func (w *world) Series(context.Context) ([]servarr.Series, error) {
 			specials++
 		}
 	}
-	return []servarr.Series{{ID: 99, TVDBID: 383203, Title: "Ted Lasso", Year: 2020, Ended: true, Path: lasso,
-		Seasons: []servarr.SeasonStats{{Number: 0, Files: specials}, {Number: 1, Files: len(w.files) - specials, Size: size}}}}, nil
+	return []servarr.Series{
+		{ID: 99, TVDBID: 383203, Title: "Ted Lasso", Year: 2020, Ended: true, Path: lasso,
+			Seasons: []servarr.SeasonStats{{Number: 0, Files: specials}, {Number: 1, Files: len(w.files) - specials, Size: size}}},
+		{ID: 98, TVDBID: 1, Title: "Dave", Year: 2020, Ended: true, Path: "/media/tv/Dave",
+			Seasons: []servarr.SeasonStats{{Number: 0}, {Number: 1}, {Number: 2}, {Number: 3}}},
+	}, nil
 }
 
-func (w *world) Episodes(context.Context, int) ([]servarr.Episode, error) {
+func (w *world) Episodes(_ context.Context, id int) ([]servarr.Episode, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if id == 98 {
+		return []servarr.Episode{{ID: 900, Season: 1, Number: 1, Monitored: w.daveMonitored}}, nil
+	}
 	return w.episodes, nil
 }
 
@@ -166,7 +176,6 @@ func (w *world) DeleteSeries(_ context.Context, id int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.record("sonarr: delete series " + strconv.Itoa(id))
-	w.files, w.episodes = nil, nil
 	return nil
 }
 
@@ -334,14 +343,14 @@ func TestDeletions(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.scan(t)
-	if err := f.c.Delete(ctx, []library.Key{season1, matrix, season1}, nil); err != nil {
+	if err := f.c.Delete(ctx, []library.Key{season1, matrix, season1}); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.suggested(t); !reflect.DeepEqual(got, []library.Key{dune}) {
 		t.Errorf("suggestions once queued = %v, want the rest", got)
 	}
 	var nse *NotSuggestedError
-	if err := f.c.Delete(ctx, []library.Key{matrix}, nil); !errors.As(err, &nse) {
+	if err := f.c.Delete(ctx, []library.Key{matrix}); !errors.As(err, &nse) {
 		t.Errorf("queuing again = %v, want not suggested", err)
 	}
 
@@ -378,7 +387,7 @@ func TestDeletionChecks(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.scan(t)
-	if err := f.c.Delete(ctx, []library.Key{matrix, dune, season1}, nil); err != nil {
+	if err := f.c.Delete(ctx, []library.Key{matrix, dune, season1}); err != nil {
 		t.Fatal(err)
 	}
 	f.world.mu.Lock()
@@ -411,7 +420,7 @@ func TestUnqueue(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.scan(t)
-	if err := f.c.Delete(ctx, []library.Key{matrix, dune}, nil); err != nil {
+	if err := f.c.Delete(ctx, []library.Key{matrix, dune}); err != nil {
 		t.Fatal(err)
 	}
 	list, _ := f.c.Suggestions(ctx)
@@ -469,66 +478,55 @@ func TestKeep(t *testing.T) {
 	}
 }
 
-func TestRemoveSeries(t *testing.T) {
-	lassoSeries := library.SeriesKey(383203)
-	t.Run("emptied", func(t *testing.T) {
-		f := newFixture(t)
-		ctx := context.Background()
-		f.scan(t)
-		list, _ := f.c.Suggestions(ctx)
-		want := []library.SeriesState{{Key: lassoSeries, TVDBID: 383203, Title: "Ted Lasso", Ended: true, LastSeason: 1, SeasonsOnDisk: []int{1}}}
-		if !reflect.DeepEqual(list.Series, want) {
-			t.Errorf("series = %+v, want %+v", list.Series, want)
-		}
-		if err := f.c.Delete(ctx, []library.Key{season1}, []library.Key{lassoSeries}); err != nil {
-			t.Fatal(err)
-		}
-		f.drain(t)
-		wantCalls := []string{"sonarr: unmonitor episodes 11,12", "sonarr: delete file 101", "sonarr: delete file 102", "sonarr: delete series 99"}
-		if !reflect.DeepEqual(f.world.calls, wantCalls) {
-			t.Errorf("calls = %q, want %q", f.world.calls, wantCalls)
-		}
-		actions, _, _ := f.db.Actions(ctx, store.ActionFilter{Limit: 10})
-		if len(actions) != 2 || actions[0].Key != lassoSeries || actions[0].Title != "Ted Lasso" || actions[1].Key != season1 {
-			t.Errorf("actions = %+v, want the season deleted, then the series", actions)
-		}
-		if list, _ := f.c.Suggestions(ctx); len(list.Series) != 0 {
-			t.Errorf("series once removed = %+v", list.Series)
-		}
-	})
+func TestEmptySeries(t *testing.T) {
+	dave := library.SeriesKey(1)
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	list, _ := f.c.Suggestions(ctx)
+	if want := []library.EmptySeries{{SonarrID: 98, TVDBID: 1, Title: "Dave", Year: 2020, Seasons: 3}}; !reflect.DeepEqual(list.Empty, want) {
+		t.Fatalf("empty series = %+v, want %+v", list.Empty, want)
+	}
+	var nse *NotSuggestedError
+	if err := f.c.Delete(ctx, []library.Key{library.SeriesKey(383203)}); !errors.As(err, &nse) {
+		t.Errorf("removing a series with files = %v, want NotSuggestedError", err)
+	}
 
-	t.Run("specials left", func(t *testing.T) {
-		f := newFixture(t)
-		ctx := context.Background()
-		f.scan(t)
-		if err := f.c.Delete(ctx, []library.Key{season1}, []library.Key{lassoSeries}); err != nil {
-			t.Fatal(err)
-		}
-		// A special downloaded meanwhile: the series isn't empty.
-		f.world.mu.Lock()
-		f.world.files = append(f.world.files, servarr.EpisodeFile{ID: 900, Season: 0, Path: lasso + "/Specials/S00E01.mkv", Size: 1e9})
-		f.world.mu.Unlock()
-		f.drain(t)
-		if got := f.queue(t); !reflect.DeepEqual(got, []string{"Ted Lasso · Season 1: deleted "}) {
-			t.Errorf("queue = %q", got)
-		}
-		for _, c := range f.world.calls {
-			if strings.Contains(c, "delete series") {
-				t.Errorf("the series was removed with a special left")
-			}
-		}
-	})
+	if err := f.c.Delete(ctx, []library.Key{dave}); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := f.c.Suggestions(ctx); len(list.Empty) != 0 {
+		t.Errorf("empty series once queued = %+v", list.Empty)
+	}
+	f.drain(t)
+	if want := []string{"sonarr: delete series 98"}; !reflect.DeepEqual(f.world.calls, want) {
+		t.Errorf("calls = %q, want %q", f.world.calls, want)
+	}
+	if got := f.queue(t); !reflect.DeepEqual(got, []string{"Dave (2020): deleted "}) {
+		t.Errorf("queue = %q", got)
+	}
+	if list, _ := f.c.Suggestions(ctx); len(list.Empty) != 0 {
+		t.Errorf("empty series once removed = %+v", list.Empty)
+	}
+}
 
-	t.Run("not removable", func(t *testing.T) {
-		f := newFixture(t)
-		ctx := context.Background()
-		f.scan(t)
-		var nre *NotRemovableError
-		if err := f.c.Delete(ctx, []library.Key{matrix}, []library.Key{lassoSeries}); !errors.As(err, &nre) {
-			t.Errorf("removing a series none of whose seasons is deleted = %v, want NotRemovableError", err)
-		}
-		if got := f.queue(t); len(got) != 0 {
-			t.Errorf("queue = %q, want nothing queued", got)
-		}
-	})
+func TestEmptySeriesNoLonger(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Delete(ctx, []library.Key{library.SeriesKey(1)}); err != nil {
+		t.Fatal(err)
+	}
+	// Added again meanwhile: Sonarr looks for its episodes.
+	f.world.mu.Lock()
+	f.world.daveMonitored = true
+	f.world.mu.Unlock()
+	f.now = start.Add(2 * time.Minute)
+	f.drain(t)
+	if got := f.queue(t); len(got) != 1 || !strings.HasPrefix(got[0], "Dave (2020): skipped It isn't empty anymore") {
+		t.Errorf("queue = %q, want it left alone", got)
+	}
+	if len(f.world.calls) > 0 {
+		t.Errorf("calls = %q, want none", f.world.calls)
+	}
 }

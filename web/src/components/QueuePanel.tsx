@@ -31,8 +31,7 @@ export function QueuePanel({ queue, onRemove, disabled }: Props) {
             <div className="queue-text">
               <span className="queue-title">{d.title}</span>
               <span className="muted small">
-                {formatSize(d.size)} · {describe(d)}
-                {d.removeSeries && d.status !== 'deleted' && d.status !== 'skipped' && ' · then the series, if nothing of it is left'}
+                {d.kind === 'series' ? 'Series, from Sonarr' : formatSize(d.size)} · {describe(d)}
               </span>
               {d.error && <span className="queue-error small">{d.error}</span>}
             </div>
@@ -55,7 +54,7 @@ function describe(d: Deletion): string {
     case 'deleting':
       return 'deleting…'
     case 'deleted':
-      return `deleted ${formatWhen(d.finishedAt!)}`
+      return `${d.kind === 'series' ? 'removed' : 'deleted'} ${formatWhen(d.finishedAt!)}`
     case 'skipped':
       return `not deleted ${formatWhen(d.finishedAt!)}`
     case 'failed':

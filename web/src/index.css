@@ -824,26 +824,6 @@ code {
   color: var(--muted);
 }
 
-.dialog .checkbox {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-bottom: 12px;
-  font-size: 14px;
-}
-
-.dialog .checkbox input {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-}
-
-.dialog .checkbox label {
-  cursor: pointer;
-}
-
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -934,6 +914,10 @@ code {
 
 .row > .btn {
   flex-shrink: 0;
+}
+
+.push-right {
+  margin-left: auto;
 }
 
 .btn.more {

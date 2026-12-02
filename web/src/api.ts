@@ -73,9 +73,6 @@ export interface Deletion {
   title: string
   size: number
   status: DeletionStatus
-  /** For a season: its series is removed from Sonarr once nothing of it is
-   *  left on disk. */
-  removeSeries: boolean
   /** Why it was skipped, or failed. */
   error?: string
   queuedAt: string
@@ -90,21 +87,19 @@ export interface List {
   suggestions: Suggestion[]
   /** Queued and under way, then finished in the last day, in the order queued. */
   queue: Deletion[]
-  /** The series of the seasons suggested: whether deleting seasons empties
-   *  them. */
-  series: SeriesState[]
+  /** The series Sonarr has nothing left to do with: ended, with no file and
+   *  no episode monitored. By title. */
+  emptySeries: EmptySeries[]
 }
 
-/** Mirrors library.SeriesState in the Go code. */
-export interface SeriesState {
+export interface EmptySeries {
   /** E.g. "series:383203". */
   key: string
   title: string
-  ended: boolean
-  /** Its last season with episodes, 0 if none. */
-  lastSeason: number
-  seasonsOnDisk: number[]
-  specialsOnDisk: boolean
+  year: number
+  posterUrl: string
+  /** Its seasons, but the specials. */
+  seasons: number
 }
 
 export interface Decision {
@@ -237,10 +232,9 @@ export const refresh = () => request<Status>('POST', '/api/refresh')
 
 export const fetchList = (signal?: AbortSignal) => request<List>('GET', '/api/suggestions', { signal })
 
-/** Queues suggestions for deletion, in that order, and has the series in
- *  removeSeries removed from Sonarr once nothing of them is left. */
-export const deleteItems = (keys: string[], removeSeries: string[]) =>
-  request<List>('POST', '/api/suggestions/delete', { body: { keys, removeSeries } })
+/** Queues suggestions for deletion, and empty series for removal from
+ *  Sonarr, in that order. */
+export const deleteItems = (keys: string[]) => request<List>('POST', '/api/suggestions/delete', { body: { keys } })
 
 export const postpone = (keys: string[]) => request<List>('POST', '/api/suggestions/postpone', { body: { keys } })
 
