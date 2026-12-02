@@ -109,6 +109,9 @@ type Store interface {
 	// FinishDeletion records how a deletion ended, and the actions it took,
 	// at once.
 	FinishDeletion(ctx context.Context, d library.Deletion, actions []library.Action) error
+	// Begin records that the deletion with the given ID starts changing
+	// Radarr or Sonarr.
+	Begin(ctx context.Context, id int64) error
 	// Requeue queues the deletion with the given ID again, at the end of
 	// the queue, telling why.
 	Requeue(ctx context.Context, id int64, problem string) error

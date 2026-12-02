@@ -153,20 +153,27 @@ func (c *Cleaner) removeSeries(ctx context.Context, cfg Config, snap *library.Sn
 
 // deleteChecked deletes the item of d, once it checked against snap that it
 // still is to be: it still meets the conditions of a suggestion, and nobody
-// is playing it.
+// is playing it. A deletion an attempt began already is finished without
+// the conditions: Plex forgets the plays of the episodes deleted, so a season
+// half deleted no longer looks watched.
 func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, snap *library.Snapshot, d library.Deletion) outcome {
 	now := c.clock()
 	it, found := snap.Item(d.Key, now)
-	if !found {
+	switch {
+	case d.Begun && (!found || !it.HasFiles):
+		// The attempt before deleted what was left, though it failed.
+		return outcome{status: library.StatusDeleted, size: d.Size}
+	case !found:
 		return outcome{status: library.StatusSkipped, problem: "It is no longer in Radarr or Sonarr."}
-	}
-	decisions, err := c.Store.Decisions(ctx)
-	if err != nil {
-		return outcome{status: library.StatusFailed, problem: "Couldn't check that it still is to be deleted: " + err.Error()}
-	}
-	delete(decisions.Queued, d.Key)
-	if s, reason := library.Evaluate(it, decisions, cfg.Rules, now); reason != "" {
-		return outcome{status: library.StatusSkipped, problem: explain(reason, s, cfg.Rules)}
+	case !d.Begun:
+		decisions, err := c.Store.Decisions(ctx)
+		if err != nil {
+			return outcome{status: library.StatusFailed, problem: "Couldn't check that it still is to be deleted: " + err.Error()}
+		}
+		delete(decisions.Queued, d.Key)
+		if s, reason := library.Evaluate(it, decisions, cfg.Rules, now); reason != "" {
+			return outcome{status: library.StatusSkipped, problem: explain(reason, s, cfg.Rules)}
+		}
 	}
 
 	playing, err := cfg.Plex.Playing(ctx)
@@ -179,6 +186,9 @@ func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, snap *library.S
 		}
 	}
 
+	if err := c.Store.Begin(ctx, d.ID); err != nil {
+		return outcome{status: library.StatusFailed, problem: err.Error()}
+	}
 	switch it.Kind {
 	case library.Movie:
 		err = cfg.Radarr.DeleteMovie(ctx, it.RadarrID)
@@ -188,7 +198,12 @@ func (c *Cleaner) deleteChecked(ctx context.Context, cfg Config, snap *library.S
 	if err != nil {
 		return failed("", err)
 	}
-	return outcome{status: library.StatusDeleted, size: it.Size}
+	size := it.Size
+	if d.Begun {
+		// What the attempts before freed counts too.
+		size = max(size, d.Size)
+	}
+	return outcome{status: library.StatusDeleted, size: size}
 }
 
 // deleteSeason unmonitors the episodes of the season, so that Sonarr doesn't

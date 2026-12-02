@@ -94,6 +94,10 @@ var migrations = [][]string{
 		`DROP INDEX deletions_status`,
 		`CREATE INDEX deletions_status ON deletions (status, position, id)`,
 	},
+	{
+		// 1 once an attempt started changing Radarr or Sonarr.
+		`ALTER TABLE deletions ADD COLUMN begun INTEGER NOT NULL DEFAULT 0`,
+	},
 }
 
 // The names of the values of the state table.
@@ -476,6 +480,15 @@ func (s *Store) FinishDeletion(ctx context.Context, d library.Deletion, actions 
 	return nil
 }
 
+// Begin records that the deletion with the given ID starts changing Radarr
+// or Sonarr.
+func (s *Store) Begin(ctx context.Context, id int64) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE deletions SET begun = 1 WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("store: beginning deletion %d: %w", id, err)
+	}
+	return nil
+}
+
 // Requeue queues the deletion with the given ID again, at the end of the
 // queue, with problem telling why, and counts it.
 func (s *Store) Requeue(ctx context.Context, id int64, problem string) error {
@@ -672,7 +685,7 @@ ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.u
 	return nil
 }
 
-const deletionColumns = `id, key, kind, title, size, status, requeues, error, queued_at, started_at, finished_at`
+const deletionColumns = `id, key, kind, title, size, status, requeues, begun, error, queued_at, started_at, finished_at`
 
 // scanDeletion reads the deletionColumns of a row.
 func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error) {
@@ -681,7 +694,7 @@ func scanDeletion(row interface{ Scan(...any) error }) (library.Deletion, error)
 		key, kind, status string
 		started, finished sql.NullTime
 	)
-	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.Requeues, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
+	if err := row.Scan(&d.ID, &key, &kind, &d.Title, &d.Size, &status, &d.Requeues, &d.Begun, &d.Error, &d.QueuedAt, &started, &finished); err != nil {
 		return library.Deletion{}, err
 	}
 	d.Key, d.Kind, d.Status = library.Key(key), library.Kind(kind), library.DeletionStatus(status)

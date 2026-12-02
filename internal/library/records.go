@@ -44,6 +44,11 @@ type Deletion struct {
 	// Requeues counts the times it went to the end of the queue, after
 	// failing for a passing reason.
 	Requeues int
+	// Begun is true once an attempt started changing Radarr or Sonarr: a
+	// later one finishes it, even if the item no longer looks like a
+	// suggestion, as a season whose deleted episodes Plex forgot the plays
+	// of.
+	Begun bool
 	// Error tells why it was skipped, or failed, or queued again.
 	Error      string
 	QueuedAt   time.Time

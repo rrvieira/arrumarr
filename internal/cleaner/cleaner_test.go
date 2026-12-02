@@ -46,6 +46,8 @@ type world struct {
 	// failTimes is how many deletions of movies fail with failing, all of
 	// them when 0.
 	failTimes int
+	// fileFails holds, by file ID, the error its next deletion fails with.
+	fileFails map[int]error
 	calls     []string
 	// daveMonitored is true once the episodes of Dave, empty, are
 	// monitored again.
@@ -192,6 +194,10 @@ func (w *world) DeleteSeries(_ context.Context, id int) error {
 func (w *world) DeleteEpisodeFile(_ context.Context, id int) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if err, ok := w.fileFails[id]; ok {
+		delete(w.fileFails, id)
+		return err
+	}
 	w.record("sonarr: delete file " + strconv.Itoa(id))
 	for i, f := range w.files {
 		if f.ID == id {
@@ -596,4 +602,37 @@ func TestRequeue(t *testing.T) {
 			t.Errorf("queue = %+v, want failed at once", list.Queue)
 		}
 	})
+}
+
+func TestHalfDeleted(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.scan(t)
+	if err := f.c.Delete(ctx, []library.Key{season1}); err != nil {
+		t.Fatal(err)
+	}
+	// Sonarr busy on the second file: the first is gone already.
+	f.world.mu.Lock()
+	f.world.fileFails = map[int]error{102: &httpjson.StatusError{StatusCode: 500, Body: `{"message": "database is locked"}`}}
+	f.world.mu.Unlock()
+	d, _, _ := f.db.NextQueued(ctx)
+	f.c.process(ctx, f.config(), d)
+
+	// Plex forgot the play of the episode deleted: the season no longer
+	// looks watched whole, but its deletion is finished.
+	f.now = start.Add(2 * time.Minute)
+	d, found, _ := f.db.NextQueued(ctx)
+	if !found || !d.Begun || d.Requeues != 1 {
+		t.Fatalf("next = %+v, %v, want the season, begun, queued again", d, found)
+	}
+	f.c.process(ctx, f.config(), d)
+	if got := f.queue(t); !reflect.DeepEqual(got, []string{"Ted Lasso · Season 1: deleted "}) {
+		t.Errorf("queue = %q, want it deleted", got)
+	}
+	if want := []string{
+		"sonarr: unmonitor episodes 11,12", "sonarr: delete file 101",
+		"sonarr: unmonitor episodes 11,12", "sonarr: delete file 102",
+	}; !reflect.DeepEqual(f.world.calls, want) {
+		t.Errorf("calls = %q, want %q", f.world.calls, want)
+	}
 }
