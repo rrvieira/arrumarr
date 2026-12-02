@@ -33,7 +33,7 @@ export function EmptySeriesPanel({ series, disabled, onRemove }: Props) {
             <div className="row-text">
               <span className="row-title">
                 {s.title}
-                {s.year > 0 && <span className="muted"> ({s.year})</span>}
+                {s.year > 0 && <span className="muted">({s.year})</span>}
               </span>
               <span className="muted small">{plural(s.seasons, 'season')}</span>
             </div>
