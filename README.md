@@ -2,7 +2,7 @@
 
 Arrumarr keeps a [Plex](https://www.plex.tv/) library tidy, through [Radarr](https://radarr.video/) and [Sonarr](https://sonarr.tv/), for the people who live in the house:
 
-- **It unmonitors what the household watches.** Minutes after someone in the house finishes a movie or an episode, Arrumarr unmonitors it in Radarr or Sonarr, so it is neither upgraded nor downloaded again. An episode is unmonitored alone: its season, its series and the episodes still to come are left as they are.
+- **It unmonitors what the household watches.** Within the hour after someone in the house finishes a movie or an episode, Arrumarr unmonitors it in Radarr or Sonarr, so it is neither upgraded nor downloaded again. An episode is unmonitored alone: its season, its series and the episodes still to come are left as they are.
 - **It suggests deleting what was watched long ago.** A movie, or a season that is over, that someone in the house watched whole, and that nobody watched any of for 90 days, is suggested for deletion. You decide each on its web page: delete it, postpone it, or keep it forever. It tells you on [Telegram](https://telegram.org/) when there are new suggestions, at most once a month.
 
 Nothing is ever deleted without you choosing it, and Arrumarr never deletes a file itself: it asks Radarr or Sonarr to.
@@ -15,7 +15,7 @@ Nothing is ever deleted without you choosing it, and Arrumarr never deletes a fi
 
 **Matching.** Movies are matched by their TMDB ID, and episodes by their file: Plex and Sonarr don't always agree on the titles or the numbers of episodes, but they see the same files. Plex, Radarr and Sonarr must see them at the same paths.
 
-**Unmonitoring.** Arrumarr reads Plex's history every two minutes, each play once and in order, and remembers how far it went: the plays made while it was stopped are handled when it starts again. On its first start, it starts at the end of the history: what was watched before unmonitors nothing. It never monitors anything: monitoring again is yours to do, in Radarr or Sonarr, and holds until the next play. If Radarr or Sonarr can't be reached, it waits and tries again, skipping nothing, and warns you on Telegram once it has failed for a day.
+**Unmonitoring.** Arrumarr reads Plex's history every hour (as often as you set, and when you press **Scan now**), each play once and in order, and remembers how far it went: the plays made while it was stopped are handled when it starts again. On its first start, it starts at the end of the history: what was watched before unmonitors nothing. It never monitors anything: monitoring again is yours to do, in Radarr or Sonarr, and holds until the next play. If Radarr or Sonarr can't be reached, it waits and tries again, skipping nothing, and warns you on Telegram once it has failed for a day.
 
 **Suggestions.** The library is scanned every hour, and an item is suggested when all of these hold:
 
@@ -33,8 +33,7 @@ Each suggestion shows who watched it and when, how much of it the others watched
 - A movie is removed from Radarr, files and all. It isn't excluded from being added again.
 - A season's episodes are unmonitored in Sonarr, then their files are deleted. The season and the series stay monitored as they were, so episodes added later, to this season or others, are downloaded as before. To get the season back, monitor its episodes again.
 
-> [!TIP]
-> Turn on Radarr's and Sonarr's recycling bin (Settings → Media Management) for a while: what is deleted by mistake can then be restored. The space is only freed once the bin is emptied.
+Deleting is for good, unless Radarr or Sonarr have a recycling bin set (Settings → Media Management): the files then go there, and their space is only freed once the bin is emptied.
 
 **Notifications.** A Telegram message tells how many suggestions wait, how many are new, and what deleting them would free, in movies and in TV, with a link to the page. It is only sent when some are new since the last one, and at most every 30 days. There are no reminders.
 
@@ -78,14 +77,15 @@ Arrumarr does nothing until Plex, Radarr and Sonarr are set up.
 
 ### Configuration
 
-Everything is set on the web page and kept in the database: the connections, and the periods of the rules, in days:
+Everything is set on the web page and kept in the database: the connections, and the periods of the rules:
 
-| Setting                           | Default | What                                                                    |
-| --------------------------------- | ------- | ----------------------------------------------------------------------- |
-| Suggest after                     | 90      | How long an item goes without plays before it is suggested.             |
-| Postpone for                      | 90      | How long a postponed suggestion stays off the list.                     |
-| Tell of suggestions at most every | 30      | The least time between two notifications.                               |
-| Warn when unmonitoring fails for  | 1       | How long unmonitoring fails before you are warned, once.                |
+| Setting                           | Default    | What                                                        |
+| --------------------------------- | ---------- | ----------------------------------------------------------- |
+| Read Plex's history every         | 60 minutes | How soon what was watched is unmonitored, at most.          |
+| Suggest after                     | 90 days    | How long an item goes without plays before it is suggested. |
+| Postpone for                      | 90 days    | How long a postponed suggestion stays off the list.         |
+| Tell of suggestions at most every | 30 days    | The least time between two notifications.                   |
+| Warn when unmonitoring fails for  | 1 day      | How long unmonitoring fails before you are warned, once.    |
 
 Only how Arrumarr runs is set with environment variables:
 
