@@ -157,3 +157,15 @@ func TestActions(t *testing.T) {
 		t.Errorf("deletions before = %+v, %v", page, more)
 	}
 }
+
+func TestPlexClientID(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	id, err := s.PlexClientID(ctx)
+	if err != nil || len(id) < 20 {
+		t.Fatalf("client ID = %q, %v", id, err)
+	}
+	if again, _ := s.PlexClientID(ctx); again != id {
+		t.Errorf("client ID changed: %q, then %q", id, again)
+	}
+}

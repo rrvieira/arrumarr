@@ -251,6 +251,21 @@ export const saveSettings = (settings: Settings) => request<SettingsState>('PUT'
 /** Reaches Plex and plex.tv; an empty token stands for the saved one. */
 export const testPlex = (plex: Settings['plex']) => request<PlexServer>('POST', '/api/settings/plex/test', { body: plex })
 
+/** A sign-in to plex.tv under way: the owner lets it at url. */
+export interface PlexSignIn {
+  id: number
+  url: string
+  expiresAt: string
+}
+
+/** Asks plex.tv for a PIN, for the owner to let Arrumarr sign in with. */
+export const startPlexSignIn = () => request<PlexSignIn>('POST', '/api/settings/plex/signin')
+
+/** Whether the owner let it sign in, and, once they did, the token it got.
+ *  Fails with status 410 once the sign-in expired. */
+export const checkPlexSignIn = (id: number) =>
+  request<{ done: boolean; token?: string; account?: string }>('GET', `/api/settings/plex/signin/${id}`)
+
 /** Reaches Radarr or Sonarr; an empty API key stands for the saved one. */
 export const testService = (name: 'radarr' | 'sonarr', svc: Service) =>
   request<{ version: string }>('POST', `/api/settings/${name}/test`, { body: svc })

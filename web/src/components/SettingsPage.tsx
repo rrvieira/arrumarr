@@ -1,9 +1,11 @@
-import { CircleAlert, PlugZap, Send, Undo2 } from 'lucide-react'
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { CircleAlert, LogIn, PlugZap, Send, Undo2 } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   ApiError,
+  checkPlexSignIn,
   fetchSettings,
   saveSettings,
+  startPlexSignIn,
   testPlex,
   testService,
   testTelegram,
@@ -173,15 +175,13 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
         </p>
         <div className="fields">
           <TextField label="Address" type="url" placeholder="http://192.168.1.10:32400" {...field('plex', 'url')} />
+          <PlexSignIn onToken={(token) => set('plex', { token })} />
           <SecretField
             label="Token"
             hint={
-              saved.secrets['plex.token'] ? undefined : (
-                <>
-                  The server owner's: <code>PlexOnlineToken</code> in the server's <code>Preferences.xml</code>, or the{' '}
-                  <code>X-Plex-Token</code> of an item's “View XML” in Plex Web.
-                </>
-              )
+              saved.secrets['plex.token'] && !draft.plex.token
+                ? undefined
+                : 'Signing in fills it in. It must be the server owner’s: a token of another account is refused.'
             }
             {...secret('plex', 'token')}
           />
@@ -298,6 +298,89 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
         </button>
       </div>
     </form>
+  )
+}
+
+/** How often a sign-in in progress is checked. */
+const SIGN_IN_POLL_MS = 2000
+
+/** Signs Arrumarr in to plex.tv, as the owner lets it in a popup, for a
+ *  token of its own, which plex.tv lists among the account's devices as
+ *  Arrumarr, to revoke apart from the others. */
+function PlexSignIn({ onToken }: { onToken: (token: string) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
+  // Set to stop waiting: on cancel, and once the page goes.
+  const stop = useRef(false)
+  useEffect(
+    () => () => {
+      stop.current = true
+    },
+    [],
+  )
+
+  const signIn = async () => {
+    // Opened in the click itself, so that popup blockers let it through.
+    const popup = window.open('', 'plex-sign-in', 'width=600,height=720')
+    stop.current = false
+    setBusy(true)
+    setResult(null)
+    try {
+      const si = await startPlexSignIn()
+      if (popup) popup.location.href = si.url
+      else window.open(si.url, '_blank')
+      const expires = new Date(si.expiresAt).getTime()
+      let closed = false
+      while (!stop.current && Date.now() < expires) {
+        await new Promise((r) => setTimeout(r, SIGN_IN_POLL_MS))
+        if (stop.current) break
+        const r = await checkPlexSignIn(si.id)
+        if (r.done && r.token) {
+          popup?.close()
+          onToken(r.token)
+          setResult({ ok: true, text: `Signed in as ${r.account}: save to keep it.` })
+          return
+        }
+        // The popup closed without signing in: one more look, then give up.
+        if (closed) break
+        closed = !!popup?.closed
+      }
+      popup?.close()
+      setResult({ ok: false, text: stop.current || closed ? 'Not signed in.' : 'The sign-in expired: start again.' })
+    } catch (err) {
+      popup?.close()
+      setResult({ ok: false, text: (err as ApiError).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="connection">
+      {busy ? (
+        <>
+          <span className="field-note">Waiting for you to sign in on plex.tv…</span>
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              stop.current = true
+            }}
+          >
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" className="btn small" onClick={signIn}>
+          <LogIn size={14} aria-hidden /> Sign in with Plex
+        </button>
+      )}
+      {result && (
+        <span className={result.ok ? 'connection-ok' : 'connection-failed'} role="status">
+          {result.text}
+        </span>
+      )}
+    </div>
   )
 }
 

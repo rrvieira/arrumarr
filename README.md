@@ -45,7 +45,7 @@ Deleting is for good, unless Radarr or Sonarr have a recycling bin set (Settings
 ### What you need
 
 - Plex Media Server, Radarr and Sonarr, seeing the media at the same paths.
-- The token of the Plex server owner's account: `PlexOnlineToken` in the server's `Preferences.xml`, or the `X-Plex-Token` of an item's "View XML" in Plex Web. It reads the server's history and asks plex.tv who lives in the Plex Home.
+- The Plex account that owns the server, to sign in with: it reads the server's history and asks plex.tv who lives in the Plex Home. **Sign in with Plex**, on the settings page, gives Arrumarr a token of its own, which plex.tv lists among the account's devices as Arrumarr, to revoke apart from other apps.
 - Radarr's and Sonarr's API keys, in their Settings → General.
 - Optionally, a Telegram bot: [@BotFather](https://t.me/BotFather) creates it and gives you its token.
 
@@ -71,7 +71,7 @@ services:
       - no-new-privileges:true
 ```
 
-The `./arrumarr` folder must exist and be writable by the `user` set, which owns the database. Then open `http://<host>:7880/settings`, enter the addresses and credentials of Plex, Radarr and Sonarr, test each connection, and save. Plex's test lists the household it found. Set Telegram up there too, with **Send a test message**.
+The `./arrumarr` folder must exist and be writable by the `user` set, which owns the database. Then open `http://<host>:7880/settings`: enter Plex's address and **Sign in with Plex**, enter the addresses and API keys of Radarr and Sonarr, test each connection, and save. Plex's test checks that the account owns the server, and lists the household it found. Set Telegram up there too, with **Send a test message**.
 
 Arrumarr does nothing until Plex, Radarr and Sonarr are set up.
 

@@ -38,6 +38,11 @@ type fakeServices struct {
 	episodes []fakeEpisode
 	playing  []string
 	messages []string
+	// clientID is the X-Plex-Client-Identifier every request to Plex and
+	// plex.tv must carry, and pinApproved whether the owner let the PIN
+	// sign in.
+	clientID    string
+	pinApproved bool
 	// calls lists the requests that changed something.
 	calls []string
 }
@@ -91,7 +96,7 @@ func newFakeServices(t *testing.T) *fakeServices {
 
 	f.mux = http.NewServeMux()
 	f.mux.HandleFunc("GET plex.test/{$}", f.plex(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"MediaContainer": map[string]any{"friendlyName": "Living room", "version": "1.43.5"}})
+		writeJSON(w, map[string]any{"MediaContainer": map[string]any{"friendlyName": "Living room", "version": "1.43.5", "myPlexUsername": "owner@example.com"}})
 	}))
 	f.mux.HandleFunc("GET plex.test/status/sessions/history/all", f.plex(f.plexHistory))
 	f.mux.HandleFunc("GET plex.test/library/sections", f.plex(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +116,25 @@ func newFakeServices(t *testing.T) *fakeServices {
 		writeJSON(w, map[string]any{"MediaContainer": map[string]any{"size": len(md), "Metadata": md}})
 	}))
 	f.mux.HandleFunc("GET plex.tv/api/v2/user", f.plex(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"id": ownerID, "title": "Owner", "username": "owner"})
+		writeJSON(w, map[string]any{"id": ownerID, "title": "Owner", "username": "owner", "email": "owner@example.com"})
+	}))
+	f.mux.HandleFunc("POST plex.tv/api/v2/pins", f.client(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("strong") != "true" {
+			f.t.Errorf("a PIN asked for with %s", r.URL.RawQuery)
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, map[string]any{"id": 42, "code": "pin-code", "authToken": nil, "expiresAt": time.Now().Add(30 * time.Minute)})
+	}))
+	f.mux.HandleFunc("GET plex.tv/api/v2/pins/{id}", f.client(func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("id") != "42" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		var token any
+		if f.pinApproved {
+			token = plexToken
+		}
+		writeJSON(w, map[string]any{"id": 42, "code": "pin-code", "authToken": token, "expiresAt": time.Now().Add(30 * time.Minute)})
 	}))
 	f.mux.HandleFunc("GET plex.tv/api/v2/home/users", f.plex(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"users": []any{
@@ -155,18 +178,41 @@ func (f *fakeServices) RoundTrip(req *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-// plex checks the token of a request to Plex or plex.tv, and serves it with
-// the lock held.
+// plex checks the token of a request to Plex or plex.tv, and serves it as
+// client does.
 func (f *fakeServices) plex(h http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return f.client(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Plex-Token") != plexToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		h(w, r)
+	})
+}
+
+// client checks that a request to Plex or plex.tv tells who sends it, as
+// the first did, and serves it with the lock held.
+func (f *fakeServices) client(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		id := r.Header.Get("X-Plex-Client-Identifier")
+		if f.clientID == "" {
+			f.clientID = id
+		}
+		if id == "" || id != f.clientID || r.Header.Get("X-Plex-Product") != "Arrumarr" {
+			f.t.Errorf("%s %s from client %q, product %q, want %q, Arrumarr", r.Method, r.URL.Path, id, r.Header.Get("X-Plex-Product"), f.clientID)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		h(w, r)
 	}
+}
+
+func (f *fakeServices) approvePin() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pinApproved = true
 }
 
 // arr checks the API key of a request to Radarr or Sonarr, and serves it

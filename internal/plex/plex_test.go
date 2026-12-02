@@ -2,6 +2,7 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -78,7 +79,7 @@ func TestHousehold(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	c := New(Config{Token: "token"}, srv.Client())
+	c := New(Config{Token: "token", ClientID: "client"}, srv.Client())
 	c.tvURL = srv.URL
 
 	got, err := c.Household(context.Background())
@@ -113,5 +114,63 @@ func TestMetadata(t *testing.T) {
 	}
 	if _, found, err := c.Metadata(context.Background(), "1"); found || err != nil {
 		t.Errorf("metadata of nothing = %v, %v, want not found", found, err)
+	}
+}
+
+func TestSignIn(t *testing.T) {
+	approved := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Plex-Client-Identifier") != "client" || r.Header.Get("X-Plex-Product") != "Arrumarr" || r.Header.Get("X-Plex-Token") != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/pins" && r.URL.Query().Get("strong") == "true":
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"id":42,"code":"abc123","authToken":null,"expiresAt":"2026-12-02T13:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/pins/42":
+			token := "null"
+			if approved {
+				token = `"new-token"`
+			}
+			w.Write([]byte(`{"id":42,"code":"abc123","authToken":` + token + `,"expiresAt":"2026-12-02T13:00:00Z"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{ClientID: "client"}, srv.Client())
+	c.tvURL = srv.URL
+	ctx := context.Background()
+
+	pin, err := c.NewPin(ctx)
+	if err != nil || pin.ID != 42 || pin.Code != "abc123" || pin.Token != "" {
+		t.Fatalf("pin = %+v, %v", pin, err)
+	}
+	if got, want := c.AuthURL(pin.Code), "https://app.plex.tv/auth#?clientID=client&code=abc123&context%5Bdevice%5D%5Bproduct%5D=Arrumarr"; got != want {
+		t.Errorf("auth URL = %s, want %s", got, want)
+	}
+	if p, err := c.CheckPin(ctx, 42); err != nil || p.Token != "" {
+		t.Errorf("pin before approval = %+v, %v", p, err)
+	}
+	approved = true
+	if p, err := c.CheckPin(ctx, 42); err != nil || p.Token != "new-token" {
+		t.Errorf("pin after approval = %+v, %v", p, err)
+	}
+	if _, err := c.CheckPin(ctx, 7); !errors.Is(err, ErrPinExpired) {
+		t.Errorf("unknown pin = %v, want expired", err)
+	}
+}
+
+func TestOwns(t *testing.T) {
+	srv := Server{Name: "Living room", Owner: "Owner@example.com"}
+	if !(Account{Username: "owner", Email: "owner@example.com"}).Owns(srv) {
+		t.Error("the owner's account doesn't own the server")
+	}
+	if (Account{Username: "partner", Email: "partner@example.com"}).Owns(srv) {
+		t.Error("another account owns the server")
+	}
+	if (Account{Username: "owner"}).Owns(Server{}) {
+		t.Error("an account owns a server with no owner")
 	}
 }

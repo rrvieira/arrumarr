@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rrvieira/arrumarr/internal/cleaner"
 	"github.com/rrvieira/arrumarr/internal/library"
+	"github.com/rrvieira/arrumarr/internal/plex"
 	"github.com/rrvieira/arrumarr/internal/settings"
 	"github.com/rrvieira/arrumarr/internal/store"
 	"github.com/rrvieira/arrumarr/internal/watcher"
@@ -69,6 +71,20 @@ type PlexServer struct {
 	Members []library.Member
 }
 
+// PlexSignIn is a sign-in to plex.tv under way: the owner lets it at URL.
+type PlexSignIn struct {
+	ID        int64
+	URL       string
+	ExpiresAt time.Time
+}
+
+// PlexAccount is what a sign-in to plex.tv got: a token of the account, and
+// its name.
+type PlexAccount struct {
+	Token string
+	Name  string
+}
+
 // SettingsService keeps the settings, and puts changes to them into effect.
 type SettingsService interface {
 	Settings() settings.Settings
@@ -80,6 +96,12 @@ type SettingsService interface {
 	// token when p has none. It returns settings.Problems when p cannot be
 	// used.
 	TestPlex(ctx context.Context, p settings.Plex) (PlexServer, error)
+	// StartPlexSignIn asks plex.tv for a PIN to sign in with.
+	StartPlexSignIn(ctx context.Context) (PlexSignIn, error)
+	// CheckPlexSignIn tells whether the sign-in with the given ID is done,
+	// with what it got once it is. It returns plex.ErrPinExpired for one
+	// that isn't waiting.
+	CheckPlexSignIn(ctx context.Context, id int64) (PlexAccount, bool, error)
 	// TestService reaches Radarr or Sonarr, as field says, at svc, with the
 	// saved API key when svc has none, and returns its version. It returns
 	// settings.Problems when svc cannot be used.
@@ -131,6 +153,8 @@ func New(svc Services, assets fs.FS, logger *slog.Logger) (http.Handler, error) 
 	mux.HandleFunc("GET /api/settings", s.settings)
 	mux.HandleFunc("PUT /api/settings", s.updateSettings)
 	mux.HandleFunc("POST /api/settings/plex/test", s.testPlex)
+	mux.HandleFunc("POST /api/settings/plex/signin", s.startPlexSignIn)
+	mux.HandleFunc("GET /api/settings/plex/signin/{id}", s.checkPlexSignIn)
 	mux.HandleFunc("POST /api/settings/{service}/test", s.testService)
 	mux.HandleFunc("POST /api/settings/telegram/test", s.testTelegram)
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
@@ -385,6 +409,34 @@ func (s *server) testPlex(w http.ResponseWriter, r *http.Request) {
 		resp.Members = append(resp.Members, m.Name)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) startPlexSignIn(w http.ResponseWriter, r *http.Request) {
+	si, err := s.Settings.StartPlexSignIn(r.Context())
+	if s.writeTestError(w, "plex.tv", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, plexSignInJSON(si))
+}
+
+// checkPlexSignIn tells whether the owner let Arrumarr sign in. Once they
+// did, it answers with the token, once, for the page to save it with the
+// settings.
+func (s *server) checkPlexSignIn(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid sign-in ID")
+		return
+	}
+	account, done, err := s.Settings.CheckPlexSignIn(r.Context(), id)
+	if errors.Is(err, plex.ErrPinExpired) {
+		writeError(w, http.StatusGone, "The sign-in expired: start again")
+		return
+	}
+	if s.writeTestError(w, "plex.tv", err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, plexAccountJSON{Done: done, Token: account.Token, Account: account.Name})
 }
 
 func (s *server) testService(w http.ResponseWriter, r *http.Request) {

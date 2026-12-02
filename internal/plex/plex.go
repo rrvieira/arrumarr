@@ -6,6 +6,7 @@ package plex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,9 +23,11 @@ const (
 	plexTV = "https://plex.tv"
 	// pageSize is how many entries a request lists at most.
 	pageSize = 500
-	// clientID is how Arrumarr introduces itself to plex.tv, which wants
-	// every client to.
-	clientID = "arrumarr"
+	// product names Arrumarr to Plex, as in plex.tv's list of the devices
+	// signed in.
+	product = "Arrumarr"
+	// authURL is the page of plex.tv where the owner lets a PIN sign in.
+	authURL = "https://app.plex.tv/auth"
 )
 
 // Config tells how to reach the server: its address, and the token of its
@@ -32,12 +35,16 @@ const (
 type Config struct {
 	URL   string
 	Token string
+	// ClientID identifies this Arrumarr to Plex, which ties the tokens it
+	// signs in for to it. Each installation needs its own, kept.
+	ClientID string
 }
 
 // Client reads a Plex Media Server, as its owner.
 type Client struct {
 	baseURL  string
 	token    string
+	clientID string
 	http     *http.Client
 	tvURL    string
 	pageSize int
@@ -49,6 +56,7 @@ func New(cfg Config, hc *http.Client) *Client {
 	return &Client{
 		baseURL:  strings.TrimRight(cfg.URL, "/"),
 		token:    cfg.Token,
+		clientID: cfg.ClientID,
 		http:     hc,
 		tvURL:    plexTV,
 		pageSize: pageSize,
@@ -59,19 +67,24 @@ func New(cfg Config, hc *http.Client) *Client {
 type Server struct {
 	Name    string
 	Version string
+	// Owner is the plex.tv user name or email of its owner, "" if it has
+	// none.
+	Owner string
 }
 
 // Server returns what the server tells about itself, which tells that it
 // can be reached and takes the token.
 func (c *Client) Server(ctx context.Context) (Server, error) {
 	var r container[struct {
-		FriendlyName string `json:"friendlyName"`
-		Version      string `json:"version"`
+		FriendlyName   string `json:"friendlyName"`
+		Version        string `json:"version"`
+		MyPlexUsername string `json:"myPlexUsername"`
 	}]
 	if err := c.get(ctx, "/", nil, &r); err != nil {
 		return Server{}, err
 	}
-	return Server{Name: r.MediaContainer.FriendlyName, Version: r.MediaContainer.Version}, nil
+	mc := r.MediaContainer
+	return Server{Name: mc.FriendlyName, Version: mc.Version, Owner: mc.MyPlexUsername}, nil
 }
 
 // Play is an entry of the server's history: a play that went past the
@@ -292,26 +305,37 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 	if err != nil {
 		return fmt.Errorf("plex: GET %s: %w", path, err)
 	}
-	req.Header.Set("X-Plex-Token", c.token)
+	c.identify(req)
 	if err := httpjson.Do(c.http, req, out); err != nil {
 		return fmt.Errorf("plex: GET %s: %w", path, err)
 	}
 	return nil
 }
 
+// identify adds to req the token, if any, and who sends it, as every Plex
+// client does.
+func (c *Client) identify(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("X-Plex-Token", c.token)
+	}
+	req.Header.Set("X-Plex-Client-Identifier", c.clientID)
+	req.Header.Set("X-Plex-Product", product)
+	req.Header.Set("X-Plex-Device-Name", product)
+}
+
 // Household returns the users of the Plex Home of the token's account, the
 // server's owner, which plex.tv knows: the owner first, as account 1, which
 // is how the server's history names them.
 func (c *Client) Household(ctx context.Context) ([]library.Member, error) {
-	var owner tvUser
-	if err := c.tv(ctx, "/api/v2/user", &owner); err != nil {
+	owner, err := c.account(ctx)
+	if err != nil {
 		return nil, err
 	}
 	members := []library.Member{{AccountID: 1, Name: owner.name()}}
 	var home struct {
 		Users []tvUser `json:"users"`
 	}
-	err := c.tv(ctx, "/api/v2/home/users", &home)
+	err = c.tv(ctx, http.MethodGet, "/api/v2/home/users", nil, &home)
 	if httpjson.IsStatus(err, http.StatusNotFound) {
 		// Not in a Plex Home: the owner lives alone.
 		return members, nil
@@ -331,6 +355,7 @@ type tvUser struct {
 	ID       int64  `json:"id"`
 	Title    string `json:"title"`
 	Username string `json:"username"`
+	Email    string `json:"email"`
 }
 
 func (u tvUser) name() string {
@@ -343,16 +368,103 @@ func (u tvUser) name() string {
 	return strconv.FormatInt(u.ID, 10)
 }
 
-func (c *Client) tv(ctx context.Context, path string, out any) error {
-	req, err := httpjson.NewRequest(ctx, http.MethodGet, c.tvURL+path, nil, nil)
+// account returns the account of the token.
+func (c *Client) account(ctx context.Context) (tvUser, error) {
+	var u tvUser
+	err := c.tv(ctx, http.MethodGet, "/api/v2/user", nil, &u)
+	return u, err
+}
+
+// Account is a plex.tv account.
+type Account struct {
+	// Name is how Plex shows it.
+	Name     string
+	Username string
+	Email    string
+}
+
+// Owns tells whether the account owns srv.
+func (a Account) Owns(srv Server) bool {
+	return srv.Owner != "" && (strings.EqualFold(srv.Owner, a.Username) || strings.EqualFold(srv.Owner, a.Email))
+}
+
+// Account returns the account of the token, as plex.tv tells.
+func (c *Client) Account(ctx context.Context) (Account, error) {
+	u, err := c.account(ctx)
 	if err != nil {
-		return fmt.Errorf("plex.tv: GET %s: %w", path, err)
+		return Account{}, err
 	}
-	req.Header.Set("X-Plex-Token", c.token)
-	req.Header.Set("X-Plex-Client-Identifier", clientID)
-	req.Header.Set("X-Plex-Product", "Arrumarr")
+	return Account{Name: u.name(), Username: u.Username, Email: u.Email}, nil
+}
+
+func (c *Client) tv(ctx context.Context, method, path string, query url.Values, out any) error {
+	req, err := httpjson.NewRequest(ctx, method, c.tvURL+path, query, nil)
+	if err != nil {
+		return fmt.Errorf("plex.tv: %s %s: %w", method, path, err)
+	}
+	c.identify(req)
 	if err := httpjson.Do(c.http, req, out); err != nil {
-		return fmt.Errorf("plex.tv: GET %s: %w", path, err)
+		return fmt.Errorf("plex.tv: %s %s: %w", method, path, err)
 	}
 	return nil
+}
+
+// Pin is a request to sign in to plex.tv: once the owner lets it, at its
+// AuthURL, it holds a token of their own for Arrumarr, which plex.tv lists
+// among their devices, to revoke apart from the others.
+type Pin struct {
+	ID   int64
+	Code string
+	// Token is "" until the owner lets the PIN sign in.
+	Token     string
+	ExpiresAt time.Time
+}
+
+// ErrPinExpired is returned for a PIN plex.tv no longer knows.
+var ErrPinExpired = errors.New("plex.tv: the sign-in expired: start again")
+
+type pin struct {
+	ID        int64     `json:"id"`
+	Code      string    `json:"code"`
+	AuthToken *string   `json:"authToken"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (p pin) pin() Pin {
+	r := Pin{ID: p.ID, Code: p.Code, ExpiresAt: p.ExpiresAt}
+	if p.AuthToken != nil {
+		r.Token = *p.AuthToken
+	}
+	return r
+}
+
+// NewPin asks plex.tv for a PIN to sign in with. It needs no token.
+func (c *Client) NewPin(ctx context.Context) (Pin, error) {
+	var p pin
+	if err := c.tv(ctx, http.MethodPost, "/api/v2/pins", url.Values{"strong": {"true"}}, &p); err != nil {
+		return Pin{}, err
+	}
+	return p.pin(), nil
+}
+
+// CheckPin returns the PIN with the given ID, with its token once the owner
+// let it sign in. It returns ErrPinExpired once plex.tv forgot it.
+func (c *Client) CheckPin(ctx context.Context, id int64) (Pin, error) {
+	var p pin
+	err := c.tv(ctx, http.MethodGet, "/api/v2/pins/"+strconv.FormatInt(id, 10), nil, &p)
+	if httpjson.IsStatus(err, http.StatusNotFound) {
+		return Pin{}, ErrPinExpired
+	}
+	if err != nil {
+		return Pin{}, err
+	}
+	return p.pin(), nil
+}
+
+// AuthURL returns the page where the owner lets the PIN with the given code
+// sign in, as Arrumarr.
+func (c *Client) AuthURL(code string) string {
+	q := url.Values{"clientID": {c.clientID}, "code": {code}, "context[device][product]": {product}}
+	// plex.tv reads them from the fragment.
+	return authURL + "#?" + q.Encode()
 }

@@ -6,6 +6,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -86,6 +87,7 @@ const (
 	stateCursor       = "cursor"
 	stateMembers      = "members"
 	stateNotification = "notification"
+	stateClientID     = "plexClientId"
 )
 
 // maxFinished bounds how many finished deletions Deletions looks at.
@@ -211,6 +213,25 @@ func (s *Store) Advance(ctx context.Context, c library.Cursor, actions []library
 		return fmt.Errorf("store: advancing the cursor: %w", err)
 	}
 	return nil
+}
+
+// PlexClientID returns how this Arrumarr identifies itself to Plex, which
+// ties the tokens it signs in for to it: random, made on the first call and
+// kept.
+func (s *Store) PlexClientID(ctx context.Context) (string, error) {
+	var id string
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		found, err := s.state(ctx, tx, stateClientID, &id)
+		if err != nil || found {
+			return err
+		}
+		id = "arrumarr-" + rand.Text()
+		return s.saveState(ctx, tx, stateClientID, id)
+	})
+	if err != nil {
+		return "", fmt.Errorf("store: Plex client ID: %w", err)
+	}
+	return id, nil
 }
 
 // Members returns the members of the household obtained last. It reports

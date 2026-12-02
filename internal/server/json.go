@@ -196,6 +196,21 @@ func toActionJSON(a library.Action) actionJSON {
 	return actionJSON{ID: a.ID, Kind: string(a.Kind), Key: a.Key, Title: a.Title, Member: a.Member, Size: a.Size, At: a.At}
 }
 
+type plexSignInJSON struct {
+	ID int64 `json:"id"`
+	// URL is the page of plex.tv where the owner lets Arrumarr sign in.
+	URL       string    `json:"url"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+// plexAccountJSON tells whether a sign-in is done, and, once it is, the
+// token it got and the account's name.
+type plexAccountJSON struct {
+	Done    bool   `json:"done"`
+	Token   string `json:"token,omitempty"`
+	Account string `json:"account,omitempty"`
+}
+
 type plexTestJSON struct {
 	Name    string   `json:"name"`
 	Version string   `json:"version"`

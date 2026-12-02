@@ -43,6 +43,24 @@ func TestEndToEnd(t *testing.T) {
 	}
 	app.request(t, http.MethodGet, "/api/suggestions", nil, http.StatusConflict)
 
+	t.Run("sign in to Plex", func(t *testing.T) {
+		signIn := app.request(t, http.MethodPost, "/api/settings/plex/signin", nil, http.StatusOK)
+		if url := signIn["url"].(string); !strings.HasPrefix(url, "https://app.plex.tv/auth#?clientID=arrumarr-") || !strings.Contains(url, "code=pin-code") {
+			t.Errorf("sign-in URL = %s", url)
+		}
+		if got := app.get(t, "/api/settings/plex/signin/42"); got["done"] != false || got["token"] != nil {
+			t.Errorf("sign-in before approval = %v", got)
+		}
+		fake.approvePin()
+		got := app.get(t, "/api/settings/plex/signin/42")
+		if got["done"] != true || got["token"] != plexToken || got["account"] != "Owner" {
+			t.Errorf("sign-in after approval = %v", got)
+		}
+		// The token is handed out once.
+		app.request(t, http.MethodGet, "/api/settings/plex/signin/42", nil, http.StatusGone)
+		app.request(t, http.MethodGet, "/api/settings/plex/signin/7", nil, http.StatusGone)
+	})
+
 	t.Run("set up", func(t *testing.T) {
 		found := app.request(t, http.MethodPost, "/api/settings/plex/test", map[string]any{"url": "http://plex.test", "token": plexToken}, http.StatusOK)
 		if want := map[string]any{"name": "Living room", "version": "1.43.5", "members": []any{"Owner", "Partner"}}; !reflect.DeepEqual(found, want) {
