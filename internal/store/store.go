@@ -106,6 +106,7 @@ const (
 	stateMembers      = "members"
 	stateNotification = "notification"
 	stateClientID     = "plexClientId"
+	stateLowSpace     = "lowSpaceWarned"
 )
 
 // maxFinished bounds how many finished deletions Deletions looks at.
@@ -277,6 +278,20 @@ func (s *Store) Notification(ctx context.Context) (library.Notification, bool, e
 func (s *Store) SaveNotification(ctx context.Context, n library.Notification) error {
 	n.SentAt = n.SentAt.UTC()
 	return s.saveState(ctx, s.db, stateNotification, n)
+}
+
+// LowSpaceWarned tells whether the owner was warned that free space is low,
+// since it last was not.
+func (s *Store) LowSpaceWarned(ctx context.Context) (bool, error) {
+	var warned bool
+	_, err := s.state(ctx, s.db, stateLowSpace, &warned)
+	return warned, err
+}
+
+// SaveLowSpaceWarned saves whether the owner was warned that free space is
+// low.
+func (s *Store) SaveLowSpaceWarned(ctx context.Context, warned bool) error {
+	return s.saveState(ctx, s.db, stateLowSpace, warned)
 }
 
 // Decisions returns what the owner decided: the keys kept, when items were

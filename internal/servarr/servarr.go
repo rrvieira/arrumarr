@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 
@@ -93,6 +94,54 @@ func (c *client) version(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return status.Version, nil
+}
+
+// Disk is the disk that holds a root folder, as Radarr or Sonarr sees it.
+type Disk struct {
+	// Folder is the root folder.
+	Folder string
+	Free   int64
+	Total  int64
+}
+
+// disks returns the disk of each root folder. Root folders only tell their
+// free space, and mounts their size too, so each folder takes the mount
+// that holds it, the longest that is a prefix of its path.
+func (c *client) disks(ctx context.Context) ([]Disk, error) {
+	var folders []struct {
+		Path string `json:"path"`
+	}
+	if err := c.get(ctx, "rootfolder", nil, &folders); err != nil {
+		return nil, err
+	}
+	var mounts []struct {
+		Path       string `json:"path"`
+		FreeSpace  int64  `json:"freeSpace"`
+		TotalSpace int64  `json:"totalSpace"`
+	}
+	if err := c.get(ctx, "diskspace", nil, &mounts); err != nil {
+		return nil, err
+	}
+	disks := make([]Disk, 0, len(folders))
+	for _, f := range folders {
+		best := -1
+		for i, m := range mounts {
+			if within(f.Path, m.Path) && (best < 0 || len(m.Path) > len(mounts[best].Path)) {
+				best = i
+			}
+		}
+		if best < 0 {
+			return nil, fmt.Errorf("%s: no disk holds the root folder %s", c.name, f.Path)
+		}
+		disks = append(disks, Disk{Folder: f.Path, Free: mounts[best].FreeSpace, Total: mounts[best].TotalSpace})
+	}
+	return disks, nil
+}
+
+// within tells whether p is dir, or lies under it.
+func within(p, dir string) bool {
+	p, dir = path.Clean(p), path.Clean(dir)
+	return dir == "/" || p == dir || strings.HasPrefix(p, dir+"/")
 }
 
 type image struct {

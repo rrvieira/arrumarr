@@ -114,6 +114,7 @@ func (l *live) apply(s settings.Settings) error {
 		Notifier:       suggestions,
 		Rules:          cfg.Rules,
 		NotifyInterval: cfg.NotifyInterval,
+		LowSpace:       cfg.LowSpace,
 	})
 	return nil
 }

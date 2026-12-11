@@ -52,6 +52,20 @@ type listJSON struct {
 	// EmptySeries are the series Sonarr has nothing left to do with: ended,
 	// with no file, and no episode monitored.
 	EmptySeries []emptySeriesJSON `json:"emptySeries"`
+	// Disks are those of the library, as last read: none before.
+	Disks []diskJSON `json:"disks"`
+	// LowSpace is the free space below which a disk is low, 0 for never.
+	LowSpace int64 `json:"lowSpace"`
+}
+
+type diskJSON struct {
+	Free  int64 `json:"free"`
+	Total int64 `json:"total"`
+	// Movies and TV tell what it holds.
+	Movies bool `json:"movies"`
+	TV     bool `json:"tv"`
+	// Low tells whether it has less free space than LowSpace.
+	Low bool `json:"low"`
 }
 
 type emptySeriesJSON struct {
@@ -118,6 +132,11 @@ func toListJSON(l cleaner.List) listJSON {
 		Suggestions: make([]suggestionJSON, len(l.Suggestions)),
 		Queue:       make([]deletionJSON, len(l.Queue)),
 		EmptySeries: make([]emptySeriesJSON, len(l.Empty)),
+		Disks:       make([]diskJSON, len(l.Disks)),
+		LowSpace:    l.LowSpace,
+	}
+	for i, d := range l.Disks {
+		resp.Disks[i] = diskJSON{Free: d.Free, Total: d.Total, Movies: d.Movies, TV: d.TV, Low: d.Low(l.LowSpace)}
 	}
 	for i, e := range l.Empty {
 		resp.EmptySeries[i] = emptySeriesJSON{Key: e.Key(), Title: e.Title, Year: e.Year, PosterURL: e.PosterURL, Seasons: e.Seasons}

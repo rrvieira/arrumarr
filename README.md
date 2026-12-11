@@ -37,7 +37,9 @@ Each suggestion shows who watched it and when, how much of it the others watched
 
 Deleting is for good, unless Radarr or Sonarr have a recycling bin set (Settings → Media Management): the files then go there, and their space is only freed once the bin is emptied.
 
-**Notifications.** A Telegram message tells how many suggestions wait, how many are new, and what deleting them would free, in movies and in TV, with a link to the page. It is only sent when some are new since the last one, and at most every 30 days. There are no reminders.
+**Free space.** The page shows the free space of the disks that hold the library, as Radarr and Sonarr see them through their root folders, and what deleting all the suggestions would leave. It is read with each scan, and a minute after deletions, once the file system freed their space. When it falls below 1 TB (or as you set), the page shows it, and a Telegram message warns you once, with what the suggestions would free; it warns again only after there was enough free space in between. Root folders of Radarr and Sonarr on the same disk count it once.
+
+**Notifications.** A Telegram message tells how many suggestions wait, how many are new, and what deleting them would free, in movies and in TV, and the free space, with a link to the page. It is only sent when some are new since the last one, and at most every 30 days. There are no reminders.
 
 > [!IMPORTANT]
 > The web page has no authentication: it is meant for your local network. To reach it away from home, connect through a VPN rather than exposing it to the internet.
@@ -79,13 +81,14 @@ Arrumarr does nothing until Plex, Radarr and Sonarr are set up.
 
 ### Configuration
 
-Everything is set on the web page and kept in the database: the connections, and the periods of the rules:
+Everything is set on the web page and kept in the database: the connections, and the periods and limits of the rules:
 
 | Setting                           | Default    | What                                                        |
 | --------------------------------- | ---------- | ----------------------------------------------------------- |
 | Read Plex's history every         | 60 minutes | How soon what was watched is unmonitored, at most.          |
 | Suggest after                     | 90 days    | How long an item goes without plays before it is suggested. |
 | Postpone for                      | 90 days    | How long a postponed suggestion stays off the list.         |
+| Free space is low below           | 1 TB       | When the page shows it, and you are warned, once. 0: never. |
 | Tell of suggestions at most every | 30 days    | The least time between two notifications.                   |
 | Warn when unmonitoring fails for  | 1 day      | How long unmonitoring fails before you are warned, once.    |
 

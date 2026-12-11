@@ -46,8 +46,8 @@ interface Props {
   onDirtyChange: (dirty: boolean) => void
 }
 
-/** How to reach Plex, Radarr, Sonarr and Telegram, and the periods of the
- *  rules. */
+/** How to reach Plex, Radarr, Sonarr and Telegram, and the periods and
+ *  limits of the rules. */
 export function SettingsPage({ onSaved, onDirtyChange }: Props) {
   const [saved, setSaved] = useState<SettingsState | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -224,7 +224,7 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
           movie whole, an episode alone. Plex's history is read this often, and on “Scan now”.
         </p>
         <div className="columns">
-          <PeriodField label="Read Plex's history every" unit="minutes" hint="From 1 to 1440." {...field('rules', 'watchIntervalMinutes')} />
+          <NumberField label="Read Plex's history every" unit="minutes" hint="From 1 to 1440." {...field('rules', 'watchIntervalMinutes')} />
         </div>
       </section>
 
@@ -235,8 +235,14 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
           any of it for a while.
         </p>
         <div className="columns">
-          <PeriodField label="Suggest after" unit="days" hint="Without plays, by anyone in the household." {...field('rules', 'idleDays')} />
-          <PeriodField label="Postpone for" unit="days" hint="How long a postponed suggestion stays off the list." {...field('rules', 'postponeDays')} />
+          <NumberField label="Suggest after" unit="days" hint="Without plays, by anyone in the household." {...field('rules', 'idleDays')} />
+          <NumberField label="Postpone for" unit="days" hint="How long a postponed suggestion stays off the list." {...field('rules', 'postponeDays')} />
+          <NumberField
+            label="Free space is low below"
+            unit="TB"
+            hint="The page shows it, and Telegram warns once. 0 for never."
+            {...field('rules', 'lowSpaceTB')}
+          />
         </div>
       </section>
 
@@ -270,8 +276,8 @@ export function SettingsPage({ onSaved, onDirtyChange }: Props) {
             {...field('telegram', 'pageUrl')}
           />
           <div className="columns">
-            <PeriodField label="Tell of suggestions at most every" unit="days" hint="And only when some are new." {...field('rules', 'notifyIntervalDays')} />
-            <PeriodField label="Warn when unmonitoring fails for" unit="days" hint="The warning is sent once." {...field('rules', 'warnAfterDays')} />
+            <NumberField label="Tell of suggestions at most every" unit="days" hint="And only when some are new." {...field('rules', 'notifyIntervalDays')} />
+            <NumberField label="Warn when unmonitoring fails for" unit="days" hint="The warning is sent once." {...field('rules', 'warnAfterDays')} />
           </div>
           <ConnectionTest
             what={JSON.stringify(draft.telegram)}
@@ -384,17 +390,17 @@ function PlexSignIn({ onToken }: { onToken: (token: string) => void }) {
   )
 }
 
-interface PeriodFieldProps {
+interface NumberFieldProps {
   label: string
-  unit: 'minutes' | 'days'
+  unit: 'minutes' | 'days' | 'TB'
   hint: string
   value: string
   problem?: string
   onChange: (value: string) => void
 }
 
-/** A number of minutes or days. */
-function PeriodField({ label, unit, hint, value, problem, onChange }: PeriodFieldProps) {
+/** A whole number of minutes, days or TB. */
+function NumberField({ label, unit, hint, value, problem, onChange }: NumberFieldProps) {
   return (
     <TextField
       label={`${label} (${unit})`}

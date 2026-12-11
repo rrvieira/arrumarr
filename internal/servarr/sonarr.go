@@ -83,6 +83,11 @@ func (s *Sonarr) Version(ctx context.Context) (string, error) {
 	return s.c.version(ctx)
 }
 
+// Disks returns the disk of each root folder of Sonarr.
+func (s *Sonarr) Disks(ctx context.Context) ([]Disk, error) {
+	return s.c.disks(ctx)
+}
+
 // Series returns the TV shows in the library.
 func (s *Sonarr) Series(ctx context.Context) ([]Series, error) {
 	var raw []series

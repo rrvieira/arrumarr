@@ -622,6 +622,83 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
+/* Free space */
+
+.disks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.disk {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.disk-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.disk-text svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.disk-text strong {
+  font-weight: 600;
+}
+
+.disk-name {
+  color: var(--muted);
+}
+
+/* What deleting the suggestions leaves goes to the right, or wraps. */
+.disk-after {
+  margin-left: auto;
+}
+
+.disk.low .disk-text svg,
+.disk-low {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.disk-bar {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  border-radius: 4px;
+}
+
+.disk-used {
+  background: color-mix(in srgb, var(--muted) 70%, var(--surface));
+}
+
+.disk.low .disk-used {
+  background: var(--warn);
+}
+
+/* What deleting the suggestions frees. */
+.disk-freed {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--accent) 0 3px,
+    color-mix(in srgb, var(--accent) 45%, transparent) 3px 6px
+  );
+}
+
 /* Suggestions */
 
 .cards {

@@ -110,3 +110,35 @@ func TestRetries(t *testing.T) {
 		t.Errorf("delete of nothing = %v after %d requests, want an error at once", err, requests)
 	}
 }
+
+func TestDisks(t *testing.T) {
+	// As Radarr answers on the NAS, with a root folder in /media, which a
+	// container sees as a mount of its own, and one in the container's own
+	// file system.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/rootfolder":
+			w.Write([]byte(`[{"path": "/media/movies", "accessible": true, "freeSpace": 5440609816576, "id": 1},
+				{"path": "/movies-elsewhere/", "accessible": true, "freeSpace": 20000000000, "id": 2}]`))
+		case "/api/v3/diskspace":
+			w.Write([]byte(`[{"path": "/", "label": "", "freeSpace": 20000000000, "totalSpace": 60000000000},
+				{"path": "/config", "label": "", "freeSpace": 5440609816576, "totalSpace": 17268860907520},
+				{"path": "/media", "label": "", "freeSpace": 5440609816576, "totalSpace": 17268860907520},
+				{"path": "/med", "label": "", "freeSpace": 1, "totalSpace": 2}]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	got, err := NewRadarr(Config{URL: srv.URL, APIKey: "key"}, srv.Client()).Disks(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Disk{
+		{Folder: "/media/movies", Free: 5440609816576, Total: 17268860907520},
+		{Folder: "/movies-elsewhere/", Free: 20e9, Total: 60e9},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("disks = %+v, want %+v", got, want)
+	}
+}

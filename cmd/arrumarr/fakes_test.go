@@ -48,7 +48,12 @@ type fakeServices struct {
 	pinApproved bool
 	// calls lists the requests that changed something.
 	calls []string
+	// free is the free space of the disk of /media, which deletions free.
+	free int64
 }
+
+// mediaDisk is the size of the disk of /media.
+const mediaDisk = 2e12
 
 type historyEntry struct {
 	id        int
@@ -77,7 +82,7 @@ func (e fakeEpisode) path() string {
 }
 
 func newFakeServices(t *testing.T) *fakeServices {
-	f := &fakeServices{t: t}
+	f := &fakeServices{t: t, free: 950e9}
 	f.movies = []fakeMovie{
 		{id: 1, tmdbID: 603, ratingKey: "101", title: "The Matrix", size: 30e9, monitored: true},
 		{id: 2, tmdbID: 438631, ratingKey: "102", title: "Dune", size: 60e9, monitored: true},
@@ -151,6 +156,8 @@ func newFakeServices(t *testing.T) *fakeServices {
 	}))
 	f.mux.HandleFunc("GET radarr.test/api/v3/movie", f.arr(radarrKey, f.radarrMovies))
 	f.mux.HandleFunc("PUT radarr.test/api/v3/movie/editor", f.arr(radarrKey, f.radarrEditor))
+	f.mux.HandleFunc("GET radarr.test/api/v3/rootfolder", f.arr(radarrKey, f.rootFolder("/media/movies")))
+	f.mux.HandleFunc("GET radarr.test/api/v3/diskspace", f.arr(radarrKey, f.diskSpace))
 	f.mux.HandleFunc("DELETE radarr.test/api/v3/movie/{id}", f.arr(radarrKey, f.radarrDelete))
 
 	f.mux.HandleFunc("GET sonarr.test/api/v3/system/status", f.arr(sonarrKey, func(w http.ResponseWriter, r *http.Request) {
@@ -159,6 +166,8 @@ func newFakeServices(t *testing.T) *fakeServices {
 	f.mux.HandleFunc("GET sonarr.test/api/v3/series", f.arr(sonarrKey, f.sonarrSeries))
 	f.mux.HandleFunc("GET sonarr.test/api/v3/episode", f.arr(sonarrKey, f.sonarrEpisodes))
 	f.mux.HandleFunc("GET sonarr.test/api/v3/episodefile", f.arr(sonarrKey, f.sonarrFiles))
+	f.mux.HandleFunc("GET sonarr.test/api/v3/rootfolder", f.arr(sonarrKey, f.rootFolder("/media/tv")))
+	f.mux.HandleFunc("GET sonarr.test/api/v3/diskspace", f.arr(sonarrKey, f.diskSpace))
 	f.mux.HandleFunc("PUT sonarr.test/api/v3/episode/monitor", f.arr(sonarrKey, f.sonarrMonitor))
 	f.mux.HandleFunc("DELETE sonarr.test/api/v3/episodefile/{id}", f.arr(sonarrKey, f.sonarrDeleteFile))
 	f.mux.HandleFunc("DELETE sonarr.test/api/v3/series/{id}", f.arr(sonarrKey, f.sonarrDeleteSeries))
@@ -392,6 +401,7 @@ func (f *fakeServices) radarrDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.calls = append(f.calls, "radarr: delete "+f.movies[i].title)
+	f.free += f.movies[i].size
 	f.movies = slices.Delete(f.movies, i, i+1)
 	w.WriteHeader(http.StatusOK)
 }
@@ -491,12 +501,31 @@ func (f *fakeServices) sonarrDeleteFile(w http.ResponseWriter, r *http.Request) 
 	for i, e := range f.episodes {
 		if e.fileID == id && id != 0 {
 			f.episodes[i].fileID = 0
+			f.free += e.size
 			f.calls = append(f.calls, fmt.Sprintf("sonarr: delete S%02dE%02d", e.season, e.number))
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 	}
 	w.WriteHeader(http.StatusNotFound)
+}
+
+// rootFolder answers with the one root folder of Radarr or Sonarr, on the
+// disk of /media.
+func (f *fakeServices) rootFolder(path string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []any{map[string]any{"id": 1, "path": path, "accessible": true, "freeSpace": f.free}})
+	}
+}
+
+// diskSpace answers as Radarr and Sonarr do in a container: its own file
+// system, then its mounts.
+func (f *fakeServices) diskSpace(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, []any{
+		map[string]any{"path": "/", "label": "", "freeSpace": 20e9, "totalSpace": 60e9},
+		map[string]any{"path": "/config", "label": "", "freeSpace": 20e9, "totalSpace": 60e9},
+		map[string]any{"path": "/media", "label": "", "freeSpace": f.free, "totalSpace": mediaDisk},
+	})
 }
 
 func (f *fakeServices) telegram(w http.ResponseWriter, r *http.Request) {

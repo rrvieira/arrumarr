@@ -52,7 +52,13 @@ type world struct {
 	// daveMonitored is true once the episodes of Dave, empty, are
 	// monitored again.
 	daveMonitored bool
+	// free is the free space of the one disk of Radarr and Sonarr, which
+	// deletions free, and disksFail the error reading it fails with.
+	free      int64
+	disksFail error
 }
+
+const diskSize = 2e12
 
 func newWorld() *world {
 	w := &world{
@@ -60,6 +66,7 @@ func newWorld() *world {
 			{ID: 7, TMDBID: 603, Title: "The Matrix", Year: 1999, HasFile: true, Size: 30e9, Monitored: true},
 			{ID: 8, TMDBID: 438631, Title: "Dune", Year: 2021, HasFile: true, Size: 60e9},
 		},
+		free: 1.5e12,
 	}
 	for e := 1; e <= 2; e++ {
 		file := servarr.EpisodeFile{ID: 100 + e, Season: 1, Path: fmt.Sprintf("%s/Season 01/S01E%02d.mkv", lasso, e), Size: 5e9}
@@ -127,6 +134,7 @@ func (w *world) DeleteMovie(_ context.Context, id int) error {
 	w.record("radarr: delete movie " + strconv.Itoa(id))
 	for i, m := range w.movies {
 		if m.ID == id {
+			w.free += m.Size
 			w.movies = append(w.movies[:i], w.movies[i+1:]...)
 			break
 		}
@@ -201,6 +209,7 @@ func (w *world) DeleteEpisodeFile(_ context.Context, id int) error {
 	w.record("sonarr: delete file " + strconv.Itoa(id))
 	for i, f := range w.files {
 		if f.ID == id {
+			w.free += f.Size
 			w.files = append(w.files[:i], w.files[i+1:]...)
 			break
 		}
@@ -211,6 +220,23 @@ func (w *world) DeleteEpisodeFile(_ context.Context, id int) error {
 		}
 	}
 	return nil
+}
+
+// Disks answers for Radarr and Sonarr alike, whose root folders are on the
+// same disk.
+func (w *world) Disks(context.Context) ([]servarr.Disk, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.disksFail != nil {
+		return nil, w.disksFail
+	}
+	return []servarr.Disk{{Folder: "/media/movies", Free: w.free, Total: diskSize}}, nil
+}
+
+func (w *world) setFree(free int64, fail error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.free, w.disksFail = free, fail
 }
 
 func joinInts(ids []int) string {
@@ -227,10 +253,26 @@ func (f fakeMembers) Members(context.Context) ([]library.Member, error) { return
 
 type fakeNotifier struct {
 	sent []library.Summary
+	// disks are those told with each notification of suggestions.
+	disks [][]library.Disk
+	// low are the warnings of low free space.
+	low []lowSpace
 }
 
-func (f *fakeNotifier) NotifySuggestions(_ context.Context, sum library.Summary) error {
+type lowSpace struct {
+	disks     []library.Disk
+	threshold int64
+	sum       library.Summary
+}
+
+func (f *fakeNotifier) NotifySuggestions(_ context.Context, sum library.Summary, disks []library.Disk) error {
 	f.sent = append(f.sent, sum)
+	f.disks = append(f.disks, disks)
+	return nil
+}
+
+func (f *fakeNotifier) NotifyLowSpace(_ context.Context, disks []library.Disk, threshold int64, sum library.Summary) error {
+	f.low = append(f.low, lowSpace{disks: disks, threshold: threshold, sum: sum})
 	return nil
 }
 
@@ -264,6 +306,7 @@ func (f *fixture) config() Config {
 		Notifier:       f.notes,
 		Rules:          library.Rules{Idle: 90 * day, Postpone: 90 * day},
 		NotifyInterval: 30 * day,
+		LowSpace:       1e12,
 	}
 }
 
@@ -634,5 +677,82 @@ func TestHalfDeleted(t *testing.T) {
 		"sonarr: unmonitor episodes 11,12", "sonarr: delete file 102",
 	}; !reflect.DeepEqual(f.world.calls, want) {
 		t.Errorf("calls = %q, want %q", f.world.calls, want)
+	}
+}
+
+func TestLowSpace(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	disk := func(free int64) []library.Disk {
+		return []library.Disk{{Free: free, Total: diskSize, Movies: true, TV: true}}
+	}
+
+	f.scan(t)
+	if len(f.notes.low) != 0 {
+		t.Errorf("warnings with 1.5 TB free = %+v, want none", f.notes.low)
+	}
+	if len(f.notes.disks) != 1 || !reflect.DeepEqual(f.notes.disks[0], disk(1.5e12)) {
+		t.Errorf("disks told with the suggestions = %+v, want %+v", f.notes.disks, disk(1.5e12))
+	}
+	list, err := f.c.Suggestions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(list.Disks, disk(1.5e12)) || list.LowSpace != 1e12 {
+		t.Errorf("list's disks = %+v, below %d", list.Disks, list.LowSpace)
+	}
+
+	// Downloads fill it.
+	f.world.setFree(950e9, nil)
+	f.scan(t)
+	f.scan(t)
+	want := lowSpace{disks: disk(950e9), threshold: 1e12, sum: library.Summary{Count: 3, Size: 100e9, Movies: 2, MoviesSize: 90e9, Seasons: 1, SeasonsSize: 10e9}}
+	if len(f.notes.low) != 1 || !reflect.DeepEqual(f.notes.low[0], want) {
+		t.Errorf("warnings = %+v, want once %+v", f.notes.low, want)
+	}
+
+	// When it can't be read, the last reading stands.
+	f.world.setFree(2e12, errors.New("radarr: refused"))
+	f.scan(t)
+	if list, _ := f.c.Suggestions(ctx); !reflect.DeepEqual(list.Disks, disk(950e9)) {
+		t.Errorf("disks once unreadable = %+v, want the last read", list.Disks)
+	}
+	if warned, _ := f.db.LowSpaceWarned(ctx); !warned {
+		t.Error("an unreadable disk took the warning back")
+	}
+
+	// Deleting Dune frees 60 GB, which the reading after the deletions
+	// sees.
+	f.world.setFree(950e9, nil)
+	if err := f.c.Delete(ctx, []library.Key{dune}); err != nil {
+		t.Fatal(err)
+	}
+	f.drain(t)
+	f.c.readDisks(ctx, f.config())
+	f.c.checkSpace(ctx, f.config())
+	if list, _ := f.c.Suggestions(ctx); !reflect.DeepEqual(list.Disks, disk(1.01e12)) {
+		t.Errorf("disks once Dune was deleted = %+v", list.Disks)
+	}
+	if warned, _ := f.db.LowSpaceWarned(ctx); warned {
+		t.Error("the warning stands once there is enough free space again")
+	}
+
+	// It runs low again.
+	f.world.setFree(800e9, nil)
+	f.scan(t)
+	if len(f.notes.low) != 2 || f.notes.low[1].sum.Count != 2 {
+		t.Errorf("warnings = %+v, want a second one, of 2 suggestions", f.notes.low)
+	}
+
+	// Never, with no threshold.
+	cfg := f.config()
+	cfg.LowSpace = 0
+	f.c.Configure(cfg)
+	f.world.setFree(1e9, nil)
+	if err := f.c.scanAndNotify(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.notes.low) != 2 {
+		t.Errorf("warnings without a threshold = %+v", f.notes.low[2:])
 	}
 }

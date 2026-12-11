@@ -40,14 +40,23 @@ func TestConfig(t *testing.T) {
 	if cfg.WatchInterval != time.Hour || cfg.Rules.Idle != 90*day || cfg.Rules.Postpone != 90*day || cfg.NotifyInterval != 30*day || cfg.WarnAfter != day {
 		t.Errorf("periods = %+v", cfg)
 	}
+	if cfg.LowSpace != 1e12 {
+		t.Errorf("low space = %d, want 1 TB", cfg.LowSpace)
+	}
 
 	s := complete()
 	s.Telegram = Telegram{Token: "t", ChatID: "-100123", TopicID: "7", PageURL: "http://nas:7880/"}
 	s.Rules.IdleDays = 0
 	s.Rules.WarnAfterDays = 31
 	s.Rules.WatchIntervalMinutes = 1441
-	if got := problemFields(func() error { _, err := s.Config(); return err }()); !slices.Equal(got, []string{"rules.idleDays", "rules.warnAfterDays", "rules.watchIntervalMinutes"}) {
+	s.Rules.LowSpaceTB = -1
+	if got := problemFields(func() error { _, err := s.Config(); return err }()); !slices.Equal(got, []string{"rules.idleDays", "rules.lowSpaceTB", "rules.warnAfterDays", "rules.watchIntervalMinutes"}) {
 		t.Errorf("problems = %v", got)
+	}
+	s.Rules = Defaults().Rules
+	s.Rules.LowSpaceTB = 0
+	if cfg, err := s.Config(); err != nil || cfg.LowSpace != 0 {
+		t.Errorf("low space off = %d, %v; want 0", cfg.LowSpace, err)
 	}
 	s.Rules = Defaults().Rules
 	cfg, err = s.Config()

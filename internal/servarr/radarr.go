@@ -64,6 +64,11 @@ func (r *Radarr) Version(ctx context.Context) (string, error) {
 	return r.c.version(ctx)
 }
 
+// Disks returns the disk of each root folder of Radarr.
+func (r *Radarr) Disks(ctx context.Context) ([]Disk, error) {
+	return r.c.disks(ctx)
+}
+
 // Movies returns the movies in the library.
 func (r *Radarr) Movies(ctx context.Context) ([]Movie, error) {
 	return r.movies(ctx, nil)

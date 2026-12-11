@@ -1,6 +1,6 @@
 // Package telegram tells the owner, through a bot, in a Telegram chat or a
 // topic of one, of the suggestions waiting for a decision, and warns when
-// unmonitoring fails for long.
+// free space runs low, or unmonitoring fails for long.
 package telegram
 
 import (
@@ -59,8 +59,9 @@ func New(token string, chatID, topicID int64, pageURL string, hc *http.Client) *
 }
 
 // NotifySuggestions tells how many suggestions wait for a decision, how many
-// are new, and what deleting them would free, in all and by kind.
-func (c *Client) NotifySuggestions(ctx context.Context, sum library.Summary) error {
+// are new, and what deleting them would free, in all and by kind, and the
+// free space of the disks.
+func (c *Client) NotifySuggestions(ctx context.Context, sum library.Summary, disks []library.Disk) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "🧹 <b>Arrumarr</b>: %s (%d new), %s", plural(sum.Count, "suggestion"), sum.New, Size(sum.Size))
 	if sum.Movies > 0 {
@@ -69,8 +70,40 @@ func (c *Client) NotifySuggestions(ctx context.Context, sum library.Summary) err
 	if sum.Seasons > 0 {
 		fmt.Fprintf(&b, "\nTV: %s, %s", plural(sum.Seasons, "season"), Size(sum.SeasonsSize))
 	}
+	for _, d := range disks {
+		b.WriteString("\n" + diskLine(d, len(disks) > 1))
+	}
 	c.writeLink(&b)
 	return c.send(ctx, b.String())
+}
+
+// NotifyLowSpace warns that the disks with less free space than threshold
+// are low, and tells what the suggestions would free.
+func (c *Client) NotifyLowSpace(ctx context.Context, disks []library.Disk, threshold int64, sum library.Summary) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "⚠️ <b>Arrumarr</b>: free space is below %s", Size(threshold))
+	for _, d := range disks {
+		if d.Low(threshold) {
+			b.WriteString("\n" + diskLine(d, len(disks) > 1))
+		}
+	}
+	if sum.Count > 0 {
+		fmt.Fprintf(&b, "\nDeleting the %s would free %s.", plural(sum.Count, "suggestion"), Size(sum.Size))
+	} else {
+		b.WriteString("\nNothing is suggested for deletion.")
+	}
+	c.writeLink(&b)
+	return c.send(ctx, b.String())
+}
+
+// diskLine tells the free space of d, naming what it holds when there are
+// several disks.
+func diskLine(d library.Disk, several bool) string {
+	name := "Disk"
+	if several {
+		name += " (" + d.Name() + ")"
+	}
+	return fmt.Sprintf("%s: %s free of %s", name, Size(d.Free), Size(d.Total))
 }
 
 // NotifyFailure warns that what the household watched couldn't be

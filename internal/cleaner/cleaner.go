@@ -1,7 +1,8 @@
 // Package cleaner suggests what to delete from the library, and deletes
 // what the owner chooses to, one item at a time. It scans the library
-// hourly, and tells the owner on Telegram of new suggestions, at most once
-// per interval.
+// hourly, with the free space of its disks, and tells the owner on Telegram
+// of new suggestions, at most once per interval, and when free space runs
+// low.
 package cleaner
 
 import (
@@ -17,6 +18,7 @@ import (
 
 	"github.com/rrvieira/arrumarr/internal/library"
 	"github.com/rrvieira/arrumarr/internal/scanner"
+	"github.com/rrvieira/arrumarr/internal/servarr"
 )
 
 const (
@@ -66,19 +68,25 @@ type Plex interface {
 type Radarr interface {
 	scanner.Radarr
 	DeleteMovie(ctx context.Context, id int) error
+	Disks(ctx context.Context) ([]servarr.Disk, error)
 }
 
 // Sonarr holds the series.
 type Sonarr interface {
 	scanner.Sonarr
+	Disks(ctx context.Context) ([]servarr.Disk, error)
 	Unmonitor(ctx context.Context, episodeIDs ...int) error
 	DeleteEpisodeFile(ctx context.Context, id int) error
 	DeleteSeries(ctx context.Context, id int) error
 }
 
-// Notifier tells the owner of suggestions.
+// Notifier tells the owner of suggestions, with the free space of the
+// disks, and warns when it runs low.
 type Notifier interface {
-	NotifySuggestions(ctx context.Context, sum library.Summary) error
+	NotifySuggestions(ctx context.Context, sum library.Summary, disks []library.Disk) error
+	// NotifyLowSpace warns that the disks below threshold are low, with
+	// what the suggestions would free.
+	NotifyLowSpace(ctx context.Context, disks []library.Disk, threshold int64, sum library.Summary) error
 }
 
 // Store keeps the owner's decisions, the deletions, and when suggestions
@@ -126,6 +134,10 @@ type Store interface {
 	// Notification reports false when none was ever sent.
 	Notification(ctx context.Context) (library.Notification, bool, error)
 	SaveNotification(ctx context.Context, n library.Notification) error
+	// LowSpaceWarned tells whether the owner was warned that free space is
+	// low, since it last was not.
+	LowSpaceWarned(ctx context.Context) (bool, error)
+	SaveLowSpaceWarned(ctx context.Context, warned bool) error
 }
 
 // Config is what the cleaner works with. It may change while the cleaner
@@ -140,6 +152,9 @@ type Config struct {
 	Rules    library.Rules
 	// NotifyInterval is the least time between two notifications.
 	NotifyInterval time.Duration
+	// LowSpace is the free space, in bytes, below which a disk is low, 0
+	// for never.
+	LowSpace int64
 }
 
 // Status tells how the scans go.
@@ -168,11 +183,16 @@ type Cleaner struct {
 	// scanning serializes the scans, and the deletions with them, so that a
 	// deletion is checked against a scan that saw it whole.
 	scanning sync.Mutex
+	// warning serializes the checks of the free space, so that the owner is
+	// warned once.
+	warning sync.Mutex
 
-	mu        sync.Mutex
-	config    *Config
-	ctx       context.Context
-	snapshot  *library.Snapshot
+	mu       sync.Mutex
+	config   *Config
+	ctx      context.Context
+	snapshot *library.Snapshot
+	// disks are the disks of the library as last read, nil before.
+	disks     []library.Disk
 	inScan    bool
 	nextScan  time.Time
 	scanError string
@@ -289,6 +309,7 @@ func (c *Cleaner) scanAndNotify(ctx context.Context, cfg Config) error {
 			c.Logger.Error("notifying the suggestions", "error", err)
 		}
 	}
+	c.checkSpace(ctx, cfg)
 	return nil
 }
 
@@ -300,6 +321,9 @@ func (c *Cleaner) scanLocked(ctx context.Context, cfg Config) (*library.Snapshot
 	c.mu.Unlock()
 	start := c.clock()
 	snap, err := scanner.Scan(ctx, scanner.Sources{Plex: cfg.Plex, Radarr: cfg.Radarr, Sonarr: cfg.Sonarr, Members: cfg.Members}, start)
+	if err == nil {
+		c.readDisks(ctx, cfg)
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -337,7 +361,7 @@ func (c *Cleaner) notify(ctx context.Context, cfg Config, snap *library.Snapshot
 	if sum.New == 0 || (sent && now.Sub(last.SentAt) < cfg.NotifyInterval) {
 		return nil
 	}
-	if err := cfg.Notifier.NotifySuggestions(ctx, sum); err != nil {
+	if err := cfg.Notifier.NotifySuggestions(ctx, sum, c.currentDisks()); err != nil {
 		return err
 	}
 	c.Logger.Info("suggestions notified", "suggestions", sum.Count, "new", sum.New)
@@ -346,6 +370,80 @@ func (c *Cleaner) notify(ctx context.Context, cfg Config, snap *library.Snapshot
 		n.Keys[i] = s.Key
 	}
 	return c.Store.SaveNotification(ctx, n)
+}
+
+// readDisks reads the disks of the library, from Radarr's root folders and
+// Sonarr's. When that fails, those read last stand: they only tell how full
+// the disks are.
+func (c *Cleaner) readDisks(ctx context.Context, cfg Config) {
+	var ds []library.Disk
+	err := func() error {
+		movies, err := cfg.Radarr.Disks(ctx)
+		if err != nil {
+			return err
+		}
+		tv, err := cfg.Sonarr.Disks(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range movies {
+			ds = append(ds, library.Disk{Free: d.Free, Total: d.Total, Movies: true})
+		}
+		for _, d := range tv {
+			ds = append(ds, library.Disk{Free: d.Free, Total: d.Total, TV: true})
+		}
+		return nil
+	}()
+	if err != nil {
+		if ctx.Err() == nil {
+			c.Logger.Error("reading the free space", "error", err)
+		}
+		return
+	}
+	c.mu.Lock()
+	c.disks = library.MergeDisks(ds)
+	c.mu.Unlock()
+}
+
+// checkSpace warns the owner once when a disk of the library has less free
+// space than the threshold, and again only once none has.
+func (c *Cleaner) checkSpace(ctx context.Context, cfg Config) {
+	if err := c.warnLowSpace(ctx, cfg); err != nil && ctx.Err() == nil {
+		c.Logger.Error("warning of low free space", "error", err)
+	}
+}
+
+func (c *Cleaner) warnLowSpace(ctx context.Context, cfg Config) error {
+	c.warning.Lock()
+	defer c.warning.Unlock()
+	disks := c.currentDisks()
+	if disks == nil {
+		return nil
+	}
+	low := slices.ContainsFunc(disks, func(d library.Disk) bool { return d.Low(cfg.LowSpace) })
+	warned, err := c.Store.LowSpaceWarned(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !low && warned:
+		return c.Store.SaveLowSpaceWarned(ctx, false)
+	case low && !warned && cfg.Notifier != nil:
+		var sum library.Summary
+		if snap := c.current(); snap != nil {
+			suggestions, err := c.suggest(ctx, cfg, snap)
+			if err != nil {
+				return err
+			}
+			sum = library.Summarize(suggestions, func(library.Key) bool { return false })
+		}
+		if err := cfg.Notifier.NotifyLowSpace(ctx, disks, cfg.LowSpace, sum); err != nil {
+			return err
+		}
+		c.Logger.Warn("low free space notified", "threshold", cfg.LowSpace)
+		return c.Store.SaveLowSpaceWarned(ctx, true)
+	}
+	return nil
 }
 
 // suggest returns the suggestions of snap, as of now.
@@ -376,6 +474,10 @@ type List struct {
 	// Empty are the series Sonarr has nothing left to do with, to remove,
 	// but those queued for it.
 	Empty []library.EmptySeries
+	// Disks are those of the library, as last read: none before.
+	Disks []library.Disk
+	// LowSpace is the free space below which a disk is low, 0 for never.
+	LowSpace int64
 }
 
 // Suggestions returns the current suggestions, and the queue of deletions.
@@ -389,7 +491,10 @@ func (c *Cleaner) Suggestions(ctx context.Context) (List, error) {
 	if err != nil {
 		return List{}, err
 	}
-	list := List{Suggestions: []Suggestion{}, Queue: queue, Empty: []library.EmptySeries{}}
+	list := List{Suggestions: []Suggestion{}, Queue: queue, Empty: []library.EmptySeries{}, Disks: c.currentDisks(), LowSpace: cfg.LowSpace}
+	if list.Disks == nil {
+		list.Disks = []library.Disk{}
+	}
 	snap := c.current()
 	if snap == nil {
 		return list, nil
@@ -596,6 +701,13 @@ func (c *Cleaner) current() *library.Snapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.snapshot
+}
+
+// currentDisks returns the disks as last read, nil before.
+func (c *Cleaner) currentDisks() []library.Disk {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.disks)
 }
 
 // configuration returns the Config, and false until there is one.

@@ -26,7 +26,7 @@ var settingsBody = map[string]any{
 	"radarr":   map[string]any{"url": "http://radarr.test", "apiKey": radarrKey},
 	"sonarr":   map[string]any{"url": "http://sonarr.test", "apiKey": sonarrKey},
 	"telegram": map[string]any{"token": telegramToken, "chatId": fmt.Sprint(telegramChat), "topicId": "", "pageUrl": pageURL},
-	"rules":    map[string]any{"watchIntervalMinutes": 60, "idleDays": 90, "postponeDays": 90, "notifyIntervalDays": 30, "warnAfterDays": 1},
+	"rules":    map[string]any{"watchIntervalMinutes": 60, "idleDays": 90, "postponeDays": 90, "notifyIntervalDays": 30, "warnAfterDays": 1, "lowSpaceTB": 1},
 }
 
 // TestEndToEnd runs arrumarr against fake services from its first start: it
@@ -103,13 +103,20 @@ func TestEndToEnd(t *testing.T) {
 			t.Errorf("partner's viewing of Dune = %v", v)
 		}
 
-		msgs := waitForMessages(t, fake, 2)
-		want := `🧹 <b>Arrumarr</b>: 3 suggestions (3 new), 100 GB
+		if want := []any{map[string]any{"free": 950e9, "total": 2e12, "movies": true, "tv": true, "low": true}}; !reflect.DeepEqual(list["disks"], want) || list["lowSpace"] != 1e12 {
+			t.Errorf("disks = %v below %v, want %v below 1 TB", list["disks"], list["lowSpace"], want)
+		}
+
+		link := "\n" + `<a href="` + pageURL + `">` + pageURL + `</a>`
+		msgs := waitForMessages(t, fake, 3)
+		want := []string{`🧹 <b>Arrumarr</b>: 3 suggestions (3 new), 100 GB
 Movies: 2, 90 GB
 TV: 1 season, 10 GB
-<a href="` + pageURL + `">` + pageURL + `</a>`
-		if msgs[1] != want {
-			t.Errorf("notification:\n%s\nwant\n%s", msgs[1], want)
+Disk: 950 GB free of 2.0 TB` + link, `⚠️ <b>Arrumarr</b>: free space is below 1.0 TB
+Disk: 950 GB free of 2.0 TB
+Deleting the 3 suggestions would free 100 GB.` + link}
+		if !reflect.DeepEqual(msgs[1:], want) {
+			t.Errorf("notifications:\n%s\nwant\n%s", strings.Join(msgs[1:], "\n\n"), strings.Join(want, "\n\n"))
 		}
 	})
 
@@ -155,6 +162,13 @@ TV: 1 season, 10 GB
 		}
 		if freed := app.get(t, "/api/history?kind=delete")["freed"]; freed != 70e9 {
 			t.Errorf("freed %v, want 70 GB", freed)
+		}
+
+		// Read a minute after the deletions, or with the next scan.
+		app.request(t, http.MethodPost, "/api/refresh", nil, http.StatusOK)
+		disk := app.get(t, "/api/suggestions")["disks"].([]any)[0].(map[string]any)
+		if disk["free"] != 1.02e12 || disk["low"] != false {
+			t.Errorf("disk once deleted = %v, want 1.02 TB free, not low", disk)
 		}
 	})
 

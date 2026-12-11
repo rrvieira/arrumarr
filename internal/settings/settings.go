@@ -1,5 +1,6 @@
 // Package settings holds what Arrumarr is set up with on its web page: how
-// to reach Plex, Radarr, Sonarr and Telegram, and the periods of its rules.
+// to reach Plex, Radarr, Sonarr and Telegram, and the periods and limits of
+// its rules.
 // They are saved in the database, and can change while Arrumarr runs.
 package settings
 
@@ -18,7 +19,12 @@ import (
 	"github.com/rrvieira/arrumarr/internal/servarr"
 )
 
-const day = 24 * time.Hour
+const (
+	day = 24 * time.Hour
+	// terabyte is the unit of the free space setting, in powers of 1000
+	// like every size Arrumarr tells.
+	terabyte = 1_000_000_000_000
+)
 
 // Settings are the settings as saved and edited. They are stored as JSON:
 // their field names must not change.
@@ -58,7 +64,7 @@ type Telegram struct {
 	PageURL string `json:"pageUrl"`
 }
 
-// Rules are the periods of the rules.
+// Rules are the periods and limits of the rules.
 type Rules struct {
 	// WatchIntervalMinutes is how often Plex's history is read, to unmonitor
 	// what was watched.
@@ -73,21 +79,26 @@ type Rules struct {
 	// WarnAfterDays is how long unmonitoring fails before the owner is
 	// warned.
 	WarnAfterDays int `json:"warnAfterDays"`
+	// LowSpaceTB is the free space, in TB, below which a disk of the
+	// library is low: the page shows it, and the owner is warned. 0 for
+	// never.
+	LowSpaceTB int `json:"lowSpaceTB"`
 }
 
-// The bounds of the periods, in their unit.
+// The bounds of the periods and limits, in their unit.
 var bounds = map[string][2]int{
 	"watchIntervalMinutes": {1, 1440},
 	"idleDays":             {1, 3650},
 	"postponeDays":         {1, 3650},
 	"notifyIntervalDays":   {1, 365},
 	"warnAfterDays":        {1, 30},
+	"lowSpaceTB":           {0, 1000},
 }
 
 // Defaults returns the settings Arrumarr starts with. The connections have
 // no default.
 func Defaults() Settings {
-	return Settings{Rules: Rules{WatchIntervalMinutes: 60, IdleDays: 90, PostponeDays: 90, NotifyIntervalDays: 30, WarnAfterDays: 1}}
+	return Settings{Rules: Rules{WatchIntervalMinutes: 60, IdleDays: 90, PostponeDays: 90, NotifyIntervalDays: 30, WarnAfterDays: 1, LowSpaceTB: 1}}
 }
 
 // Config is what valid settings configure.
@@ -102,6 +113,9 @@ type Config struct {
 	WatchInterval  time.Duration
 	NotifyInterval time.Duration
 	WarnAfter      time.Duration
+	// LowSpace is the free space, in bytes, below which a disk is low, 0
+	// for never.
+	LowSpace int64
 }
 
 // TelegramConfig is where the notifications go.
@@ -129,6 +143,7 @@ func (s Settings) Config() (Config, error) {
 		WatchInterval:  c.period("rules.watchIntervalMinutes", s.Rules.WatchIntervalMinutes, time.Minute),
 		NotifyInterval: c.period("rules.notifyIntervalDays", s.Rules.NotifyIntervalDays, day),
 		WarnAfter:      c.period("rules.warnAfterDays", s.Rules.WarnAfterDays, day),
+		LowSpace:       int64(c.bounded("rules.lowSpaceTB", s.Rules.LowSpaceTB, "TB")) * terabyte,
 	}
 	cfg.Telegram = c.telegram(s.Telegram)
 	if len(c.problems) > 0 {
@@ -366,15 +381,20 @@ func (c *checker) telegram(t Telegram) *TelegramConfig {
 
 // period checks n, in unit, against its bounds.
 func (c *checker) period(field string, n int, unit time.Duration) time.Duration {
+	name := "days"
+	if unit == time.Minute {
+		name = "minutes"
+	}
+	return time.Duration(c.bounded(field, n, name)) * unit
+}
+
+// bounded checks n, in the unit named, against its bounds.
+func (c *checker) bounded(field string, n int, unit string) int {
 	b := bounds[strings.TrimPrefix(field, "rules.")]
 	if n < b[0] || n > b[1] {
-		name := "days"
-		if unit == time.Minute {
-			name = "minutes"
-		}
-		c.problems.add(field, fmt.Sprintf("Enter from %d to %d %s", b[0], b[1], name))
+		c.problems.add(field, fmt.Sprintf("Enter from %d to %d %s", b[0], b[1], unit))
 	}
-	return time.Duration(n) * unit
+	return n
 }
 
 func (c *checker) chatID(field, v string) int64 {

@@ -16,11 +16,16 @@ const (
 	// maxRequeues is how many times a deletion that failed for a passing
 	// reason, as Sonarr busy, goes to the end of the queue before it fails.
 	maxRequeues = 2
+	// settle is how long after the last deletion the free space is read.
+	// Btrfs, the NAS's file system, frees the space of deleted files when
+	// it commits, every 30 s by default: read at once, it may not show yet.
+	settle = time.Minute
 )
 
 // queueLoop deletes the items queued, one at a time, in the order they were
-// queued.
+// queued, and reads the free space once they are done.
 func (c *Cleaner) queueLoop(ctx context.Context) error {
+	var settled <-chan time.Time
 	for {
 		var retry <-chan time.Time
 		if cfg, ok := c.configuration(); ok {
@@ -33,7 +38,9 @@ func (c *Cleaner) queueLoop(ctx context.Context) error {
 				c.Logger.Error("reading the deletion queue", "error", err)
 				retry = time.After(retryQueue)
 			case found:
-				c.process(ctx, cfg, d)
+				if c.process(ctx, cfg, d) {
+					settled = time.After(settle)
+				}
 				continue
 			}
 		}
@@ -42,13 +49,19 @@ func (c *Cleaner) queueLoop(ctx context.Context) error {
 			return ctx.Err()
 		case <-c.wakeQueue:
 		case <-retry:
+		case <-settled:
+			settled = nil
+			if cfg, ok := c.configuration(); ok {
+				c.readDisks(ctx, cfg)
+				c.checkSpace(ctx, cfg)
+			}
 		}
 	}
 }
 
 // process deletes the queued item of d, if it still is to be, and records
-// how that went.
-func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
+// how that went. It reports whether something was deleted.
+func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) bool {
 	c.scanning.Lock()
 	defer c.scanning.Unlock()
 
@@ -57,13 +70,13 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 		if err != nil && ctx.Err() == nil {
 			c.Logger.Error("starting a deletion", "item", d.Title, "error", err)
 		}
-		return
+		return false
 	}
 	c.Logger.Info("deleting", "item", d.Title)
 	o := c.deleteItem(ctx, cfg, d)
 	if ctx.Err() != nil {
 		// It is queued again on the next start, and checked again.
-		return
+		return false
 	}
 
 	if o.status == library.StatusFailed && o.transient && d.Requeues < maxRequeues {
@@ -72,7 +85,8 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 			c.Logger.Error("queuing a deletion again", "item", d.Title, "error", err)
 		} else {
 			c.Logger.Warn("deleting failed, queued again at the end", "item", d.Title, "error", o.problem)
-			return
+			// It may have deleted some files.
+			return true
 		}
 	}
 
@@ -97,6 +111,8 @@ func (c *Cleaner) process(ctx context.Context, cfg Config, d library.Deletion) {
 	if err := c.Store.FinishDeletion(ctx, d, actions); err != nil {
 		c.Logger.Error("recording a deletion", "item", d.Title, "error", err)
 	}
+	// A failure may have deleted some files.
+	return o.status != library.StatusSkipped
 }
 
 // outcome is how a deletion went.

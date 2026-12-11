@@ -90,6 +90,23 @@ export interface List {
   /** The series Sonarr has nothing left to do with: ended, with no file and
    *  no episode monitored. By title. */
   emptySeries: EmptySeries[]
+  /** Those of the library, as last read: none before. */
+  disks: Disk[]
+  /** Bytes of free space below which a disk is low: 0 for never. */
+  lowSpace: number
+}
+
+/** A disk that holds the library, or part of it, as Radarr and Sonarr see
+ *  it. */
+export interface Disk {
+  /** Bytes. */
+  free: number
+  total: number
+  /** What it holds: Radarr's root folders, Sonarr's. */
+  movies: boolean
+  tv: boolean
+  /** Whether it has less free space than lowSpace. */
+  low: boolean
 }
 
 export interface EmptySeries {
@@ -165,6 +182,8 @@ export interface Rules {
   postponeDays: number
   notifyIntervalDays: number
   warnAfterDays: number
+  /** The free space, in TB, below which a disk is low: 0 for never. */
+  lowSpaceTB: number
 }
 
 /** What is missing or invalid, by field: its path, e.g. "radarr.url". */

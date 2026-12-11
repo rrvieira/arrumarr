@@ -5,6 +5,7 @@ import type { Notice } from '../notice'
 import { isActive } from '../deletion'
 import { formatSize, itemName, plural } from '../format'
 import { DeleteDialog } from './DeleteDialog'
+import { DiskSpace } from './DiskSpace'
 import { EmptySeriesPanel } from './EmptySeriesPanel'
 import { State } from './State'
 import { SuggestionCard } from './SuggestionCard'
@@ -111,6 +112,8 @@ export function SuggestionsPage({ list, onList, onNotice, onReload, onOpenDeleti
           </a>
         </div>
       )}
+
+      <DiskSpace disks={list.disks} lowSpace={list.lowSpace} suggestions={shown} />
 
       {!list.scannedAt ? (
         <State icon={<Broom size={40} className="spin-slow" />} title="Scanning the library…">
